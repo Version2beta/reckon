@@ -123,4 +123,6 @@ The repository and Go module path is `github.com/Version2beta/reckon`, with pack
 
 Develop the initial scope using readme-loop v0.2.0: agree through the README, implement freely, and accept through independently owned behavioral evidence. Keep preparation and verification proportional to risk. Do not introduce infrastructure for deferred capabilities merely to anticipate their eventual use.
 
+See [Go API usage and verification](docs/usage.md) for the provisional implementation and offline checks. Live provider acceptance is separate.
+
 [^code-first]: M. Robert Martin, [Code-First Agentic Architecture](https://github.com/Version2beta/version2beta/blob/ad4d58d82e2fa26f32df8ce8a2afacda9b2dd1dc/content/writing/code-first-agentic-architecture.md).
