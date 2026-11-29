@@ -102,7 +102,8 @@ func CallTool(ctx context.Context, tools []Tool, auth Authorize, call ToolCall, 
 	if err != nil {
 		return finish(ToolInvalid, "", err)
 	}
-	// Keep the validated payload independent of changes to the authorization copy.
+	// Dispatch the same handler and arguments selected before consulting policy.
+	run := tool.Run
 	args := append(json.RawMessage(nil), call.Arguments...)
 	call.Arguments = append(json.RawMessage(nil), args...)
 	if auth == nil || !auth(ctx, call) {
@@ -112,7 +113,7 @@ func CallTool(ctx context.Context, tools []Tool, auth Authorize, call ToolCall, 
 		return finish(ToolCanceled, "", err)
 	}
 	a.Dispatched = true
-	text, err := tool.Run(ctx, args)
+	text, err := run(ctx, args)
 	if ctx.Err() != nil {
 		return finish(ToolCanceled, "", errors.Join(err, ctx.Err()))
 	}

@@ -215,7 +215,6 @@ func newID() string { return rand.Text() }
 // Execute is the evidence-producing single-attempt boundary. Raw responses
 // (including partial text and continuation) are intentionally returned; do not
 // use tool proposals unless err is nil and State is NeedsTools.
-
 func Execute(ctx context.Context, m Model, r Request, o Options) (Response, Evidence, error) {
 	ev := Evidence{ID: newID()}
 	resp, err := attempt(ctx, m, r, o, &ev)
@@ -265,8 +264,17 @@ func attempt(ctx context.Context, m Model, r Request, o Options, ev *Evidence) (
 		return
 	}
 	a.Dispatch = Dispatched
-	resp, err = m.Invoke(ctx, r, o.Stream)
-	if errors.Is(err, ErrNotSent) {
+	emitted := false
+	emit := o.Stream
+	if emit != nil {
+		emit = func(delta string) error {
+			emitted = true
+			return o.Stream(delta)
+		}
+	}
+	resp, err = m.Invoke(ctx, r, emit)
+	// An observer's error is not evidence about transport admission.
+	if !emitted && errors.Is(err, ErrNotSent) {
 		a.Dispatch = NotDispatched
 	}
 	if ctx.Err() != nil {

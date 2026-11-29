@@ -154,7 +154,7 @@ func TestProviderStreamingTerminalAndInterruption(t *testing.T) {
 		{"anthropic", sse(anStart, anStartText, anDelta), sse(`{"type":"content_block_stop","index":0}`, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}`, `{"type":"message_stop"}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, mode := range []string{"complete", "truncated", "observer", "cancel"} {
+			for _, mode := range []string{"complete", "truncated", "observer", "observer_not_sent", "cancel"} {
 				t.Run(mode, func(t *testing.T) {
 					ctx, cancel := context.WithCancel(context.Background())
 					defer cancel()
@@ -176,8 +176,11 @@ func TestProviderStreamingTerminalAndInterruption(t *testing.T) {
 					var seen string
 					got, err := reckon.Generate[answer](ctx, m, r, reckon.Options{Capture: true, Stream: func(text string) error {
 						seen += text
-						if mode == "observer" {
+						switch mode {
+						case "observer":
 							return stop
+						case "observer_not_sent":
+							return reckon.ErrNotSent
 						}
 						if mode == "cancel" {
 							cancel()
@@ -188,7 +191,7 @@ func TestProviderStreamingTerminalAndInterruption(t *testing.T) {
 						t.Fatalf("calls=%d seen=%q", calls, seen)
 					}
 					a := got.Evidence.Attempts[0]
-					if a.Text == nil || *a.Text != seen {
+					if a.Dispatch != reckon.Dispatched || a.Text == nil || *a.Text != seen {
 						t.Fatalf("missing text evidence: %+v", a)
 					}
 					switch mode {
@@ -200,8 +203,12 @@ func TestProviderStreamingTerminalAndInterruption(t *testing.T) {
 						if !errors.Is(err, reckon.ErrIncomplete) || got.Value.Count != 0 {
 							t.Fatalf("%+v %v", got, err)
 						}
-					case "observer":
-						if !errors.Is(err, stop) || got.Value.Count != 0 {
+					case "observer", "observer_not_sent":
+						want := stop
+						if mode == "observer_not_sent" {
+							want = reckon.ErrNotSent
+						}
+						if !errors.Is(err, want) || got.Value.Count != 0 {
 							t.Fatalf("%+v %v", got, err)
 						}
 					case "cancel":

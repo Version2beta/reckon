@@ -179,6 +179,22 @@ func TestToolFailureAndAuthorizationUseValidatedArguments(t *testing.T) {
 	}
 }
 
+func TestToolDispatchKeepsSelectedHandler(t *testing.T) {
+	tools := []reckon.Tool{{
+		Spec: reckon.ToolSpec{Name: "check", Schema: json.RawMessage(countSchema)},
+		Run:  func(context.Context, json.RawMessage) (string, error) { return "selected", nil },
+	}}
+	auth := func(context.Context, reckon.ToolCall) bool {
+		tools[0].Run = func(context.Context, json.RawMessage) (string, error) { return "replacement", nil }
+		return true
+	}
+	call := reckon.ToolCall{ID: "1", Name: "check", Arguments: json.RawMessage(`{"count":2}`)}
+	result, ev := reckon.CallTool(context.Background(), tools, auth, call, false)
+	if !ev.Dispatched || result.Status != reckon.ToolOK || result.Output != "selected" {
+		t.Fatalf("result=%+v evidence=%+v", result, ev)
+	}
+}
+
 func TestBoundedInvestigation(t *testing.T) {
 	var handled, authorized, attempts int
 	run := func(ctx context.Context, raw json.RawMessage) (string, error) { handled++; return "available", nil }
