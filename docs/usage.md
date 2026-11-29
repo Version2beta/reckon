@@ -23,16 +23,27 @@ unstructured output or a fallback request.
 `anthropic.New` uses the Messages API with an explicit Claude Console API
 key. Anthropic requests need nonempty user context or tool results.
 Neither reads credential stores or environment variables. Choose the
-account, model and reasoning settings before making calls. The optional
-HTTP transport is trusted application code and must honor the same
-credential, cancellation, and no-retry rules.
+account, model and reasoning settings before making calls. For
+`gpt-6-luna`, set `openai.Config.ReasoningEffort` (for example, `"none"`;
+the older `"minimal"` is not supported). For `claude-haiku-5-5`, set
+`anthropic.Config.ReasoningEffort` (for example, `"low"`) to explicitly use
+adaptive thinking. Leaving it unset keeps the model's default, not
+necessarily no thinking. `ThinkingBudget` is only for models that still
+accept the [legacy manual budget](https://platform.claude.com/docs/en/models/haiku-5-5/migration-guide#configure-thinking);
+do not set it together with adaptive effort. The optional HTTP transport
+is trusted application code and must honor the same credential,
+cancellation, and no-retry rules.
 
 Use `Options.Stream` for synchronous provisional text deltas. A complete
-provider terminal response is still required for typed output; a stopped
-read does not establish remote cancellation or zero usage. Raw responses
-can carry a sensitive `Continuation` for explicit replay on the same
-adapter instance. OpenAI requests use `store: false`; provider retention
-policies are separate. Do not accept continuation data from untrusted callers.
+provider terminal response is still required for typed output. Provisional
+OpenAI deltas may include commentary; labelled commentary is excluded from
+the completed answer. A stopped read does not establish remote cancellation
+or zero usage. Raw responses can carry a sensitive `Continuation` for
+explicit replay on the same adapter instance. Keep the Claude conversation
+prefix, including instructions and tool definitions, unchanged when replaying
+signed thinking blocks. OpenAI requests use `store: false`; provider
+retention policies are separate. Do not accept continuation data from untrusted
+callers.
 
 Evidence captures metadata by default. `Options.Capture` also returns the
 instructions, encoded current context, response text and tool payloads;
@@ -42,7 +53,10 @@ evidence, including errors returned from their own callbacks. A dispatched
 attempt is not proof of remote execution. Inspect `Attempt.Dispatch` for
 admission rather than inferring it from an error returned by your stream
 observer. Missing usage remains unknown, and usage from a partial stream is
-marked nonfinal.
+marked nonfinal. Add Claude cache reads and writes to the reported input
+count to get total input; OpenAI's input count already includes both.
+Reported reasoning is part of the output count, not an extra charge.
+The adapters expose aggregate cache writes, not cache-lifetime pricing details.
 
 For a spending ceiling, pass `NewBudget` a trusted per-request bound in
 nanoUSD that covers the chosen billing route, replay and tools as input,
@@ -59,26 +73,52 @@ cross-repository check. Neither runs a live model.
 
 ## Proposed live smoke check (not authorized or run)
 
-Run one non-streaming `Generate` per provider. Count two synthetic page
-names with the small closed-object schema from the examples; require
-`count=2` and record the provider request ID, model and reported usage.
-Use at most 256 output tokens and a 30-second context deadline per attempt.
-No tools, replay, caching directives, retries, fallback, or sensitive data.
-Stop after the first attempt on each route, even if delivery is uncertain.
+Run one non-streaming `Generate` per provider with instructions
+`Count the page names. Return the count.`, context `About\nContact` (a
+newline between the names), and the closed count schema from the examples.
+Require `count=2` and record the provider request ID, returned model, and
+reported usage. Give each generation a 30-second context deadline. Cap the
+generation JSON body at 1 KiB before network I/O and use no tools, replay,
+cache directives, retries, fallback, or sensitive data. Stop after the
+first generation attempt on each route, even if delivery is uncertain.
 
-| Provider and exact model | Billing route | Base input / output per million tokens | Reservation for one request |
-| --- | --- | --- | --- |
-| [OpenAI GPT-5 nano](https://developers.openai.com/api/docs/models/gpt-5-nano), `gpt-5-nano-2025-08-07` | Direct Responses API, owner-approved project key and default service tier; minimal reasoning | $0.05 / $0.40 | 21,000,000 nanoUSD ($0.021) |
-| [Claude Haiku 4.5](https://platform.claude.com/docs/en/models/haiku-4-5/overview), `claude-haiku-4-5-20251001` | Direct Claude Messages API, owner-approved Console workspace key and standard global pricing; no extended thinking | $1 / $5 | 202,000,000 nanoUSD ($0.202) |
+| Exact model | Direct billing route and settings | Input / output per million tokens (USD) | Output cap | Reservation |
+| --- | --- | --- | ---: | ---: |
+| [`gpt-6-luna`](https://developers.openai.com/api/docs/models/gpt-6-luna) | Approved OpenAI Responses project key, standard tier (`service_tier: "default"`), no regional premium, `reasoning.effort: "none"` | $0.10 / $0.50 at ≤272,000 input; $0.20 / $0.75 above | 256 | 250,000 nanoUSD ($0.00025) |
+| [`claude-haiku-5-5`](https://platform.claude.com/docs/en/models/haiku-5-5/overview) | Approved Anthropic Messages workspace key, standard global pricing (verify workspace inference geography), adaptive thinking with `output_config.effort: "low"` | $0.10 / $0.50 at ≤100,000 input; $0.50 / $2.50 above | 512 | 502,000,000 nanoUSD ($0.502) |
 
-These reservations round up the full published context window at uncached
-input rates (400,000 and 200,000 tokens respectively), plus 256 billable
-output tokens. Using a full context rather than an estimated prompt size
-allows for schema and provider-added input tokens. Use a separate
-`NewBudget` for each exact route with a ceiling and per-request reservation
-equal to its table amount. Total proposed reservation: **$0.223**. These
-are pre-tax usage bounds under the stated pricing, not estimates of the
-tiny prompts' invoices. Recheck availability and the account's pricing
-before dispatch; do not use a subscription or harness credential as a
-substitute. The owner must name the billing project/workspace and approve
-credential use and the limits before any model call.
+The [OpenAI](https://developers.openai.com/api/docs/pricing) and
+[Anthropic](https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing)
+long-context rates apply to the full request once its input crosses the
+threshold, not just to the excess tokens. Claude's threshold includes cache
+reads and writes. The output caps include billable reasoning tokens.
+
+- **OpenAI:** Require a successful [exact input-token preflight](https://developers.openai.com/api/docs/guides/token-counting)
+  with at most 1,000 tokens. For this one-off check, run
+  `POST /v1/responses/input_tokens` with the exact `model`, `instructions`,
+  `input`, `text` (including the schema), and `reasoning` from the frozen
+  generation payload, using the same approved project and route. Check
+  the generation body against that preflight before sending it; refuse
+  dispatch on a missing, invalid, over-limit, or mismatched count. Do not
+  substitute a byte or character estimate. The 1,000-token cap also stays
+  below the [1,024 visible-token minimum cacheable prefix](https://developers.openai.com/api/docs/guides/prompt-caching),
+  so the bound assumes no cache write. At these limits:
+  `(1,000 × $0.10 + 256 × $0.50) / 1,000,000 = $0.000228`.
+- **Anthropic:** The [count endpoint](https://platform.claude.com/docs/en/build-with-claude/token-counting)
+  is an estimate, not an enforceable ceiling. The same small synthetic
+  body is required, but the reservation uses the model's 1,000,000-token
+  context as a conservative input ceiling and the long-context rates:
+  `(1,000,000 × $0.50 + 512 × $2.50) / 1,000,000 = $0.50128`.
+  No prompt caching is requested. Do not use an estimate to reduce the
+  reservation.
+
+Use a separate `NewBudget` for each route, with the table's reservation
+as both the per-request bound and the ceiling. Bind admission to the exact
+smoke request, provider configuration and output cap; the one-off caller
+owns the body check and OpenAI preflight, not the library. Total proposed
+**generation** reserve: **$0.50225** before tax. This is not an invoice
+estimate. Before any API call, the owner must name the billing project and
+workspace, approve the credential use, and confirm model access, actual
+account rates and limits. Confirm the OpenAI preflight is unbilled on the
+approved route or obtain separate approval for its cost before calling it.
+Do not substitute subscription or harness credentials.

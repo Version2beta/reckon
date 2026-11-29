@@ -15,36 +15,45 @@ import (
 )
 
 type Config struct {
-	APIKey, Model  string
-	ThinkingBudget int               // Zero omits thinking; positive opts into extended thinking.
-	Transport      http.RoundTripper // Optional trusted transport; no proxy by default.
+	APIKey, Model   string
+	ThinkingBudget  int               // Manual budget for older models; zero leaves it unset.
+	ReasoningEffort string            // Nonempty selects adaptive thinking with this effort.
+	Transport       http.RoundTripper // Optional trusted transport; no proxy by default.
 }
 
 type Client struct {
-	http         *wire.Client
-	model, route string
-	thinking     int
+	http                 *wire.Client
+	model, route, effort string
+	thinking             int
 }
 
 func New(c Config) (*Client, error) {
 	if strings.TrimSpace(c.Model) != c.Model || c.Model == "" || c.ThinkingBudget < 0 {
 		return nil, errors.New("choose an Anthropic model and valid thinking budget")
 	}
-	if c.ThinkingBudget > 0 && c.ThinkingBudget < 1024 {
-		return nil, errors.New("Anthropic thinking budget must be at least 1024")
+	if c.ThinkingBudget > 0 {
+		if c.ReasoningEffort != "" {
+			return nil, errors.New("choose a manual thinking budget or adaptive reasoning effort, not both")
+		}
+		if c.ThinkingBudget < 1024 {
+			return nil, errors.New("Anthropic thinking budget must be at least 1024")
+		}
 	}
 	tr, err := wire.New("https://api.anthropic.com/v1/messages", c.APIKey, true, c.Transport)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{http: tr, model: c.Model, route: "anthropic:" + rand.Text(), thinking: c.ThinkingBudget}, nil
+	return &Client{http: tr, model: c.Model, route: "anthropic:" + rand.Text(), thinking: c.ThinkingBudget, effort: c.ReasoningEffort}, nil
 }
 
 type usageCounts struct {
-	Input  *int64 `json:"input_tokens"`
-	Output *int64 `json:"output_tokens"`
-	Read   *int64 `json:"cache_read_input_tokens"`
-	Write  *int64 `json:"cache_creation_input_tokens"`
+	Input         *int64 `json:"input_tokens"`
+	Output        *int64 `json:"output_tokens"`
+	Read          *int64 `json:"cache_read_input_tokens"`
+	Write         *int64 `json:"cache_creation_input_tokens"`
+	OutputDetails struct {
+		Thinking *int64 `json:"thinking_tokens"`
+	} `json:"output_tokens_details"`
 }
 
 func (u *usageCounts) merge(x *usageCounts) {
@@ -63,12 +72,15 @@ func (u *usageCounts) merge(x *usageCounts) {
 	if x.Write != nil {
 		u.Write = x.Write
 	}
+	if x.OutputDetails.Thinking != nil {
+		u.OutputDetails.Thinking = x.OutputDetails.Thinking
+	}
 }
 func (u *usageCounts) reported(terminal bool) *reckon.Usage {
-	if u == nil || *u == (usageCounts{}) {
+	if u == nil {
 		return nil
 	}
-	return wire.Usage(reckon.Usage{Input: u.Input, Output: u.Output, CacheRead: u.Read, CacheWrite: u.Write, Final: terminal})
+	return wire.Usage(reckon.Usage{Input: u.Input, Output: u.Output, CacheRead: u.Read, CacheWrite: u.Write, Reasoning: u.OutputDetails.Thinking, Final: terminal})
 }
 
 type envelope struct {
@@ -105,11 +117,18 @@ func (c *Client) Invoke(ctx context.Context, r reckon.Request, emit reckon.Emit)
 	if r.Instructions != "" {
 		body["system"] = r.Instructions
 	}
-	if c.thinking > 0 {
+	outputConfig := map[string]any{}
+	if c.effort != "" {
+		body["thinking"] = map[string]string{"type": "adaptive"}
+		outputConfig["effort"] = c.effort
+	} else if c.thinking > 0 {
 		body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": c.thinking}
 	}
 	if len(r.Schema) > 0 {
-		body["output_config"] = map[string]any{"format": map[string]any{"type": "json_schema", "schema": r.Schema}}
+		outputConfig["format"] = map[string]any{"type": "json_schema", "schema": r.Schema}
+	}
+	if len(outputConfig) > 0 {
+		body["output_config"] = outputConfig
 	}
 	if len(r.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(r.Tools))

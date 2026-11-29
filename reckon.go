@@ -69,7 +69,8 @@ type Response struct {
 }
 
 // Usage holds provider-reported token counts. Nil fields were not reported.
-// Anthropic input excludes cache reads and writes; OpenAI input includes cache reads.
+// Anthropic input excludes cache reads and writes; OpenAI input includes both.
+// Output includes Reasoning on both providers; do not add Reasoning again.
 type Usage struct {
 	Input, Output, CacheRead, CacheWrite, Reasoning *int64
 	Final                                           bool // The counts came from a terminal response, not a partial stream.

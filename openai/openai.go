@@ -43,7 +43,8 @@ type envelope struct {
 		Input        *int64 `json:"input_tokens"`
 		Output       *int64 `json:"output_tokens"`
 		InputDetails struct {
-			Cached *int64 `json:"cached_tokens"`
+			Cached  *int64 `json:"cached_tokens"`
+			Written *int64 `json:"cache_write_tokens"`
 		} `json:"input_tokens_details"`
 		OutputDetails struct {
 			Reasoning *int64 `json:"reasoning_tokens"`
@@ -56,7 +57,7 @@ func usage(e envelope, terminal bool) *reckon.Usage {
 		return nil
 	}
 	u := e.Usage
-	return wire.Usage(reckon.Usage{Input: u.Input, Output: u.Output, CacheRead: u.InputDetails.Cached, Reasoning: u.OutputDetails.Reasoning, Final: terminal})
+	return wire.Usage(reckon.Usage{Input: u.Input, Output: u.Output, CacheRead: u.InputDetails.Cached, CacheWrite: u.InputDetails.Written, Reasoning: u.OutputDetails.Reasoning, Final: terminal})
 }
 
 func (c *Client) Invoke(ctx context.Context, r reckon.Request, emit reckon.Emit) (reckon.Response, error) {
@@ -151,9 +152,9 @@ func (c *Client) finish(out reckon.Response, e envelope, input []json.RawMessage
 	refused := false
 	for _, raw := range e.Output {
 		var item struct {
-			Type, Status, Name, Arguments string
-			CallID                        string `json:"call_id"`
-			Content                       []struct{ Type, Text string }
+			Type, Phase, Status, Name, Arguments string
+			CallID                               string `json:"call_id"`
+			Content                              []struct{ Type, Text string }
 		}
 		if err := wire.Unmarshal(raw, &item); err != nil {
 			return out, err
@@ -168,7 +169,9 @@ func (c *Client) finish(out reckon.Response, e envelope, input []json.RawMessage
 				case "refusal":
 					refused = true
 				case "output_text":
-					text.WriteString(part.Text)
+					if item.Phase != "commentary" {
+						text.WriteString(part.Text)
+					}
 				default:
 					return out, wire.ErrProtocol
 				}

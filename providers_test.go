@@ -91,11 +91,28 @@ func TestProviderRawExecutionWithExplicitReasoning(t *testing.T) {
 	}
 }
 
+func TestAnthropicRejectsConflictingThinkingModes(t *testing.T) {
+	_, err := anthropic.New(anthropic.Config{
+		APIKey: "fixture", Model: "claude-haiku-5-5", ThinkingBudget: 1024, ReasoningEffort: "low",
+	})
+	if err == nil {
+		t.Fatal("accepted manual and adaptive thinking together")
+	}
+}
+
 func TestProviderTypedRequests(t *testing.T) {
-	for _, name := range []string{"openai", "anthropic"} {
-		t.Run(name, func(t *testing.T) {
+	const luna = `{"status":"completed","model":"gpt-6-luna","output":[{"type":"message","status":"completed","phase":"commentary","content":[{"type":"output_text","text":"Checking."}]},{"type":"message","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"{\"count\":2}"}]}],"usage":{"input_tokens":2048,"output_tokens":4,"input_tokens_details":{"cached_tokens":2,"cache_write_tokens":3},"output_tokens_details":{"reasoning_tokens":0}}}`
+	const haiku = `{"type":"message","model":"claude-haiku-5-5","stop_reason":"end_turn","content":[{"type":"thinking","thinking":"","signature":"fixture-signature"},{"type":"text","text":"{\"count\":2}"}],"usage":{"input_tokens":2048,"output_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":3,"output_tokens_details":{"thinking_tokens":1}}}`
+	for _, tc := range []struct {
+		name, model, response string
+		reasoning             int64
+	}{
+		{"openai", "gpt-6-luna", luna, 0},
+		{"anthropic", "claude-haiku-5-5", haiku, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			m := provider(t, name, func(r *http.Request) (*http.Response, error) {
+			transport := roundTrip(func(r *http.Request) (*http.Response, error) {
 				calls++
 				raw, err := io.ReadAll(r.Body)
 				if err != nil {
@@ -105,7 +122,7 @@ func TestProviderTypedRequests(t *testing.T) {
 				if err := json.Unmarshal(raw, &body); err != nil {
 					t.Fatal(err)
 				}
-				if r.Method != "POST" || r.URL.Scheme != "https" || r.GetBody != nil || body["model"] != "approved-model" || body["stream"] != false {
+				if r.Method != "POST" || r.URL.Scheme != "https" || r.GetBody != nil || body["model"] != tc.model || body["stream"] != false {
 					t.Fatalf("%s %s %s", r.Method, r.URL, raw)
 				}
 				assertFormat := func(v map[string]any) {
@@ -117,19 +134,38 @@ func TestProviderTypedRequests(t *testing.T) {
 						t.Fatalf("unexpected format: %s", raw)
 					}
 				}
-				if name == "openai" {
-					if r.URL.String() != "https://api.openai.com/v1/responses" || r.Header.Get("Authorization") != "Bearer fixture" || r.Header.Get("x-api-key") != "" || body["store"] != false || body["instructions"] != "Count entries" || body["max_output_tokens"] != float64(64) || !strings.Contains(string(raw), `"content":"actual context"`) {
+				if tc.name == "openai" {
+					if r.URL.String() != "https://api.openai.com/v1/responses" || r.Header.Get("Authorization") != "Bearer fixture" || r.Header.Get("x-api-key") != "" || body["store"] != false || body["service_tier"] != "default" || body["instructions"] != "Count entries" || body["max_output_tokens"] != float64(64) || !strings.Contains(string(raw), `"content":"actual context"`) {
 						t.Fatalf("unexpected OpenAI route/body: %s %s", r.URL, raw)
 					}
-					assertFormat(body["text"].(map[string]any)["format"].(map[string]any))
-					return reply(200, "application/json", openComplete), nil
+					format := body["text"].(map[string]any)["format"].(map[string]any)
+					if body["reasoning"].(map[string]any)["effort"] != "none" || format["strict"] != true {
+						t.Fatalf("unexpected Luna reasoning or schema options: %s", raw)
+					}
+					assertFormat(format)
+					return reply(200, "application/json", tc.response), nil
 				}
 				if r.URL.String() != "https://api.anthropic.com/v1/messages" || r.Header.Get("x-api-key") != "fixture" || r.Header.Get("Authorization") != "" || r.Header.Get("anthropic-version") != "2023-06-01" || body["system"] != "Count entries" || body["max_tokens"] != float64(64) || !strings.Contains(string(raw), `"text":"actual context"`) {
 					t.Fatalf("unexpected Anthropic route/body: %s %s", r.URL, raw)
 				}
-				assertFormat(body["output_config"].(map[string]any)["format"].(map[string]any))
-				return reply(200, "application/json", anthComplete), nil
+				cfg := body["output_config"].(map[string]any)
+				thinking, _ := body["thinking"].(map[string]any)
+				if cfg["effort"] != "low" || thinking["type"] != "adaptive" || len(thinking) != 1 {
+					t.Fatalf("unexpected Haiku thinking options: %s", raw)
+				}
+				assertFormat(cfg["format"].(map[string]any))
+				return reply(200, "application/json", tc.response), nil
 			})
+			var m reckon.Model
+			var err error
+			if tc.name == "openai" {
+				m, err = openai.New(openai.Config{Model: tc.model, APIKey: "fixture", ReasoningEffort: "none", Transport: transport})
+			} else {
+				m, err = anthropic.New(anthropic.Config{Model: tc.model, APIKey: "fixture", ReasoningEffort: "low", Transport: transport})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 			r := request()
 			r.Context = "actual context"
 			got, err := reckon.Generate[answer](context.Background(), m, r, reckon.Options{Capture: true, Estimate: func(u reckon.Usage) (int64, bool) { return 42, u.Input != nil }})
@@ -137,7 +173,11 @@ func TestProviderTypedRequests(t *testing.T) {
 				t.Fatalf("%+v %v", got, err)
 			}
 			a := got.Evidence.Attempts[0]
-			if a.Model != "approved-model" || a.Usage == nil || !a.Usage.Final || a.Usage.Input == nil || *a.Usage.Input != 12 || a.Usage.CacheRead == nil || *a.Usage.CacheRead != 2 || a.RequestID == "" || a.Estimated == nil || *a.Estimated != 42 || a.Context == nil || *a.Context != "actual context" {
+			if a.Model != tc.model || a.RequestID == "" || a.Estimated == nil || *a.Estimated != 42 || a.Context == nil || *a.Context != "actual context" || a.Text == nil || *a.Text != `{"count":2}` {
+				t.Fatalf("%+v", a)
+			}
+			u := a.Usage
+			if u == nil || !u.Final || u.Input == nil || *u.Input != 2048 || u.Output == nil || *u.Output != 4 || u.CacheRead == nil || *u.CacheRead != 2 || u.CacheWrite == nil || *u.CacheWrite != 3 || u.Reasoning == nil || *u.Reasoning != tc.reasoning {
 				t.Fatalf("%+v", a)
 			}
 		})
@@ -147,11 +187,17 @@ func TestProviderTypedRequests(t *testing.T) {
 func TestProviderStreamingTerminalAndInterruption(t *testing.T) {
 	oaDelta := `{"type":"response.output_text.delta","delta":"{\"count\":2}"}`
 	anStart := `{"type":"message_start","message":{"model":"approved-model","content":[],"usage":{"input_tokens":12}}}`
-	anStartText := `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`
-	anDelta := `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"{\"count\":2}"}}`
+	anThinking := sse(
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"fixture-signature"}}`,
+		`{"type":"content_block_stop","index":0}`,
+	)
+	anStartText := `{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`
+	anDelta := `{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"{\"count\":2}"}}`
 	for _, tc := range []struct{ name, partial, ending string }{
 		{"openai", sse(oaDelta), sse(`{"type":"response.completed","response":` + openComplete + `}`)},
-		{"anthropic", sse(anStart, anStartText, anDelta), sse(`{"type":"content_block_stop","index":0}`, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}`, `{"type":"message_stop"}`)},
+		{"anthropic", sse(anStart) + anThinking + sse(anStartText, anDelta), sse(`{"type":"content_block_stop","index":1}`, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4,"output_tokens_details":{"thinking_tokens":1}}}`, `{"type":"message_stop"}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, mode := range []string{"complete", "truncated", "observer", "observer_not_sent", "cancel"} {
@@ -196,7 +242,7 @@ func TestProviderStreamingTerminalAndInterruption(t *testing.T) {
 					}
 					switch mode {
 					case "complete":
-						if err != nil || got.Value.Count != 2 || a.Usage == nil || a.Usage.Output == nil || *a.Usage.Output != 4 {
+						if err != nil || got.Value.Count != 2 || a.Usage == nil || !a.Usage.Final || a.Usage.Output == nil || *a.Usage.Output != 4 || a.Usage.Reasoning == nil || *a.Usage.Reasoning != 1 {
 							t.Fatalf("%+v %v", got, err)
 						}
 					case "truncated":
