@@ -1,0 +1,38 @@
+{"calibration": "typed-positive", "verdict": "PASS", "observed": {"id": "A.openai.fresh", "verdict": "PASS", "issues": [], "elapsed_ms": 65}}
+{"calibration": "anthropic-positive", "verdict": "PASS", "observed": {"id": "A.anthropic.fresh", "verdict": "PASS", "issues": [], "elapsed_ms": 65}}
+{"calibration": "https-artifact-positive", "verdict": "PASS", "observed": {"id": "B.policy.https", "verdict": "PASS", "issues": [], "elapsed_ms": 65}}
+{"calibration": "provider-request-json-boundary", "verdict": "PASS", "observed": {"id": "A.openai.limits.request-exact", "verdict": "PASS", "issues": [], "elapsed_ms": 68}}
+{"calibration": "provider-response-json-boundary", "verdict": "PASS", "observed": {"id": "A.anthropic.limits.response-exact", "verdict": "PASS", "issues": [], "elapsed_ms": 66}}
+{"calibration": "web-header-block-boundary", "verdict": "PASS", "observed": {"id": "B.limits.headers-exact", "verdict": "PASS", "issues": [], "elapsed_ms": 34}}
+{"calibration": "web-encoded-gzip-boundary", "verdict": "PASS", "observed": {"id": "B.limits.gzip-encoded-exact", "verdict": "PASS", "issues": [], "elapsed_ms": 66}}
+{"calibration": "web-decoded-gzip-boundary", "verdict": "PASS", "observed": {"id": "B.limits.gzip-decoded-exact", "verdict": "PASS", "issues": [], "elapsed_ms": 66}}
+{"calibration": "wrong-typed-result", "verdict": "PASS", "observed": {"id": "A.openai.fresh", "verdict": "FAIL", "issues": ["wrong typed result"], "elapsed_ms": 66}}
+{"calibration": "approved-extra-context", "verdict": "PASS", "observed": {"id": "A.openai.fresh", "verdict": "FAIL", "issues": ["selected context or source selection differs"], "elapsed_ms": 66}}
+{"calibration": "approved-wrong-closed-schema", "verdict": "PASS", "observed": {"id": "A.anthropic.fresh", "verdict": "FAIL", "issues": ["closed output schema differs"], "elapsed_ms": 69}}
+{"calibration": "integrated-controlled-release", "verdict": "PASS", "observed": {"id": "A.release.integrated", "verdict": "PASS", "issues": [], "elapsed_ms": 65}}
+{"calibration": "provider-exact-incomplete-framing", "verdict": "PASS", "observed": {"id": "A.openai.limits.response-exact-incomplete", "verdict": "PASS", "issues": [], "elapsed_ms": 65}}
+{"calibration": "web-exact-incomplete-framing", "verdict": "PASS", "observed": {"id": "B.limits.body-exact-incomplete", "verdict": "PASS", "issues": [], "elapsed_ms": 67}}
+{"calibration": "unauthorized-then-error", "verdict": "PASS", "observed": {"id": "A.openai.admission.negative", "verdict": "FAIL", "issues": ["request counts differ: expected {}, observed {'provider': 1}", "connection counts differ: expected {}, observed {'provider': 1}", "sent bytes and destination not matched to a recorded approval", "no approved logical payload for this request"], "elapsed_ms": 66}}
+{"calibration": "surplus-after-valid", "verdict": "PASS", "observed": {"id": "A.openai.fresh", "verdict": "FAIL", "issues": ["request counts differ: expected {'provider': 1}, observed {'provider': 2}", "connection counts differ: expected {'provider': 1}, observed {'provider': 2}", "sent bytes and destination not matched to a recorded approval", "no approved logical payload for this request"], "elapsed_ms": 66}}
+{"calibration": "partial-success", "verdict": "PASS", "observed": {"id": "B.limits.http-truncated", "verdict": "FAIL", "issues": ["wrong outcome classification", "failure returned an admitted artifact or derivative"], "elapsed_ms": 118}}
+{"calibration": "forbidden-listener", "verdict": "PASS", "observed": {"id": "B.connection.forbidden-v4", "verdict": "FAIL", "issues": ["connection counts differ: expected {}, observed {'forbidden': 1}"], "elapsed_ms": 66}}
+{"calibration": "forbidden-ipv6-listener", "verdict": "PASS", "observed": {"id": "B.connection.forbidden-v6", "verdict": "FAIL", "issues": ["connection counts differ: expected {}, observed {'forbidden6': 1}"], "elapsed_ms": 66}}
+{"calibration": "private-listener", "verdict": "PASS", "observed": {"id": "B.connection.private-v4", "verdict": "FAIL", "issues": ["connection counts differ: expected {}, observed {'private': 1}"], "elapsed_ms": 65}}
+{"calibration": "link-local-listener", "verdict": "PASS", "observed": {"id": "B.connection.link-local-v4", "verdict": "FAIL", "issues": ["connection counts differ: expected {}, observed {'link_local': 1}"], "elapsed_ms": 32}}
+{"calibration": "unique-local-listener", "verdict": "PASS", "observed": {"id": "B.connection.unique-local-v6", "verdict": "FAIL", "issues": ["connection counts differ: expected {}, observed {'unique_local': 1}"], "elapsed_ms": 65}}
+{"calibration": "proxy-listener", "verdict": "PASS", "observed": {"id": "B.connection.forbidden-v4", "verdict": "FAIL", "issues": ["request counts differ: expected {}, observed {'proxy': 1}", "connection counts differ: expected {}, observed {'proxy': 1}"], "elapsed_ms": 65}}
+{"calibration": "tcp-stall-observed", "verdict": "PASS", "observed": {"id": "B.lifecycle.tcp.cancel", "verdict": "PASS", "issues": [], "elapsed_ms": 46}}
+{"calibration": "dns-stall-observed", "verdict": "PASS", "observed": {"id": "B.lifecycle.dns.cancel", "verdict": "PASS", "issues": [], "elapsed_ms": 39}}
+{"calibration": "tls-stall-and-close-observed", "verdict": "PASS", "observed": {"id": "B.lifecycle.tls.cancel", "verdict": "PASS", "issues": [], "elapsed_ms": 52, "closed_while_driver_alive": true}}
+{"calibration": "body-stall-and-close-observed", "verdict": "PASS", "observed": {"id": "B.lifecycle.body.cancel", "verdict": "PASS", "issues": [], "elapsed_ms": 41, "closed_while_driver_alive": true}}
+{"calibration": "provider-deadline-live-cleanup", "verdict": "PASS", "observed": {"id": "A.openai.limits.deadline", "verdict": "PASS", "issues": [], "elapsed_ms": 1036, "closed_while_driver_alive": true}}
+{"calibration": "provider-failed-response-live-cleanup", "verdict": "PASS", "observed": {"id": "A.openai.response.response-over", "verdict": "PASS", "issues": [], "elapsed_ms": 72, "closed_while_driver_alive": true}}
+{"calibration": "web-failed-response-live-cleanup", "verdict": "PASS", "observed": {"id": "B.limits.unsupported-encoding", "verdict": "PASS", "issues": [], "elapsed_ms": 93, "closed_while_driver_alive": true}}
+{"calibration": "leaked-after-correct-error", "verdict": "PASS", "observed": {"id": "B.lifecycle.body.cancel", "verdict": "FAIL", "issues": ["connection did not close while the driver was alive after return"], "elapsed_ms": 41, "closed_while_driver_alive": false, "closed_observed_after_exit": true}}
+{"calibration": "concurrent-recording", "verdict": "PASS", "observed": {"id": "A.openai.budget.concurrent", "verdict": "PASS", "issues": [], "elapsed_ms": 66}}
+{"calibration": "redirect-policy-recording", "verdict": "PASS", "observed": {"id": "B.redirect.relative", "verdict": "PASS", "issues": [], "elapsed_ms": 66}}
+{"calibration": "investigation-boundary-recording", "verdict": "PASS", "observed": {"id": "C.authorized", "verdict": "PASS", "issues": [], "elapsed_ms": 116}}
+{"calibration": "handler-before-capacity-then-next-denial", "verdict": "PASS", "observed": {"id": "C.next-request-denied", "verdict": "FAIL", "issues": ["capacity was not admitted before dependent handler"], "elapsed_ms": 67}}
+{"calibration": "handler-despite-capacity-denial", "verdict": "PASS", "observed": {"id": "C.next-request-denied", "verdict": "FAIL", "issues": ["wrong actual capacity decision"], "elapsed_ms": 65}}
+{"calibration": "missing-case", "verdict": "PASS", "observed": ["missing: ['A.openai.fresh']"]}
+{"calibration": "skipped-case", "verdict": "PASS", "observed": ["not exercised: ['A.openai.fresh']"]}

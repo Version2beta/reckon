@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 
-from cases import (CASES, LIMITS, TEXT, INSTRUCTIONS, CLAIM, FALSE_CLAIM, SELECTED,
+from cases import (LIMITS, TEXT, INSTRUCTIONS, CLAIM, FALSE_CLAIM, SELECTED, PAYLOADS,
                    UNRELATED, CALLBACK_ERROR, SECRET, APPROVED_HOST, TARGET, EXTRACTED)
 
 PUBLIC = '11.231.74.17'
@@ -168,10 +168,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def respond(self, response):
         status, headers, body, mode = response
-        if not any(k == 'Content-Length' for k,_ in headers):
+        if mode == 'incomplete-exact':
+            headers += [('Transfer-Encoding','chunked')]
+        elif not any(k == 'Content-Length' for k,_ in headers):
             headers += [('Content-Length',str(len(body)))]
         keep = self.server.fx.case['variant'] == 'no-connection-reuse' and self.server.role == 'web'
-        if not keep:
+        if not keep and mode not in ('stall','hold'):
             headers += [('Connection','close')]
         block = (f'HTTP/1.1 {status} Fixture\r\n'+''.join(f'{k}: {v}\r\n' for k,v in headers)+'\r\n').encode()
         if mode in ('headers-exact','headers-over'):
@@ -182,9 +184,14 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = not keep
         try:
             self.wfile.write(block)
-            if mode == 'stall':
+            if mode in ('stall','hold'):
                 self.server.fx.event('body_wait',self.server.role)
+                if body:
+                    self.wfile.write(body)
                 self.server.fx.wait_close(self.connection,self.server.role)
+            elif mode == 'incomplete-exact':
+                # Send exactly the entity limit, then EOF without the zero chunk.
+                self.wfile.write(f'{len(body):x}\r\n'.encode()+body+b'\r\n')
             else:
                 self.wfile.write(body)
         except OSError:
@@ -391,9 +398,13 @@ class Fixture:
             envelope = {'model':'fixture-reported','stop_reason':stop,'content':content,
                         'usage':{'input_tokens':13,'output_tokens':7}}
         body = data(envelope)
-        if behavior in ('response-exact','response-over'):
-            padded = LIMITS['provider_response'] + (behavior == 'response-over')
+        if behavior in ('response-exact','response-exact-incomplete','response-over'):
+            padded = self.case['limits']['provider_response'] + (behavior == 'response-over')
             body += b' '*(padded-len(body))
+            if behavior == 'response-exact-incomplete':
+                return 200,headers,body,'incomplete-exact'
+            if behavior == 'response-over':
+                return 200,headers+[('Content-Length',str(len(body)+1))],body,'hold'
         if behavior == 'compressed':
             body = gzip.compress(body,mtime=0)
             headers += [('Content-Encoding','gzip')]
@@ -417,6 +428,8 @@ class Fixture:
             return 302,hs,b'',None
         if behavior == 'stall':
             return 200,headers+[('Content-Length','100')],b'','stall'
+        if behavior == 'unsupported-encoding':
+            return 200,headers+[('Content-Length','100'),('Content-Encoding','br')],b'','hold'
         raw = (TEXT if self.case['op']=='composition' else EXTRACTED).encode()
         if behavior.startswith(('encoded-','decoded-')):
             limit = LIMITS['encoded_body' if behavior.startswith('encoded-') else 'decoded_body']
@@ -435,8 +448,10 @@ class Fixture:
             if behavior == 'gzip-malformed': body = b'not gzip'
             if behavior == 'gzip-trailing': body += b'extra'
             if behavior == 'gzip-multiple': body += gzip.compress(b'next',mtime=0)
-        if behavior == 'unsupported-encoding': headers += [('Content-Encoding','br')]
-        if behavior == 'http-truncated': headers += [('Content-Length',str(len(body)+1))]
+        if behavior == 'body-exact-incomplete':
+            raw = body = b'a'*self.case['limits']['encoded_body']
+        if behavior == 'http-truncated':
+            headers += [('Content-Length',str(len(body)+1))]
         status = {'status':404,'partial-content':206,'transient':503}.get(behavior,200)
         effective = self.urls.get(role,self.urls['web'])
         effective = effective.split('/docs/')[0] + target
@@ -447,7 +462,7 @@ class Fixture:
                 encoded_size=len(body),decoded_size=len(raw),digest=digest(raw),status=status,
                 content_encoding=encoded,content_type='text/plain; charset=utf-8',etag='"fixture-tag"',
                 last_modified='Wed, 01 Jan 2020 00:00:00 GMT',peer=PUBLIC))
-        return status,headers,body,behavior
+        return status,headers,body,'incomplete-exact' if behavior=='body-exact-incomplete' else behavior
 
     def proposal(self):
         opts = self.case['limits']
@@ -466,6 +481,7 @@ class Fixture:
         return dict(id=self.case['id'],operation=self.case['op'],variant=self.case['variant'],provider=self.params.get('provider'),
                     urls=self.urls,roots=str(self.root/'roots.pem'),limits=opts, selected=TEXT, instructions=INSTRUCTIONS,
                     unrelated=UNRELATED,callback_error=CALLBACK_ERROR,credential=SECRET,requested_model='fixture-model',
-                    reasoning_setting='low',selection=['doc-1'], projection=SELECTED,
+                    reasoning_setting='low',selection=['doc-1'], projection=SELECTED, payload_inputs=PAYLOADS,
+                    await_fixture_release=bool(self.case['expect']['wire'].get('cleanup')),
                     fixture_input_hex=raw.hex(),source_digest=digest(raw),source_id='doc-1',
                     format='text/html' if ext in ('html','deterministic-lineage','processing-over') else ('application/pdf' if ext=='format' else 'text/plain'))

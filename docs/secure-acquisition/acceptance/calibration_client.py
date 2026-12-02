@@ -14,6 +14,9 @@ import time
 from urllib.parse import urljoin, urlsplit
 
 
+RETAINED = []
+
+
 class Canceled(Exception):
     pass
 
@@ -28,7 +31,7 @@ def run(p):
     urls=p['urls']
     result=dict(id=p['id'],status='ok',result=None)
 
-    def http(role,method='GET',body=b'',headers=None,address=None):
+    def http(role,method='GET',body=b'',headers=None,address=None,read=None):
         url=urlsplit(address or urls[role]); target=url.path or '/'
         if url.query: target+='?'+url.query
         args=dict(timeout=4)
@@ -39,11 +42,20 @@ def run(p):
         try:
             client.request(method,target,body=body,headers=headers or {})
             response=client.getresponse()
-            try: raw=response.read()
-            except httpclient.IncompleteRead as err: raw=err.partial
+            try: raw=response.read(read)
+            except httpclient.IncompleteRead as err:
+                if mode=='incomplete-exact' and role!='control':
+                    limit = p['limits']['provider_response' if role=='provider' else 'encoded_body']
+                    assert len(err.partial)==limit and response.chunked
+                raw=err.partial
+            else:
+                assert mode!='incomplete-exact' or role=='control','exact-size message unexpectedly had complete framing'
             return response,raw
         finally:
-            client.close()
+            if mode=='leaked-after-return' and role=='web':
+                RETAINED.extend((client,locals().get('response')))
+            else:
+                client.close()
 
     def control(decision,tag='approval'):
         resp,_=http('control','POST',json.dumps(decision).encode(),{'Content-Type':'application/json'},
@@ -52,40 +64,90 @@ def run(p):
     provider=p['provider']
     auth={'Authorization':'Bearer '+p['credential']} if provider=='openai' else {'x-api-key':p['credential']}
     auth['Accept-Encoding']='identity'
-    schema={'type':'object','additionalProperties':False,'required':['category','source'],
-            'properties':{'category':{'type':'string'},'source':{'type':'string'}}}
-    fields={'model':p['requested_model'],'stream':False}
-    if provider=='openai':
-        fields.update(instructions=p['instructions'],input=[{'role':'user','content':p['selected']}],
-                      max_output_tokens=p['limits']['output_tokens'],reasoning={'effort':'low'},text={'format':{'schema':schema}})
-    else:
-        fields.update(system=p['instructions'],messages=[{'role':'user','content':p['selected']}],
-                      max_tokens=p['limits']['output_tokens'],output_config={'effort':'low','format':{'schema':schema}})
-    payload=json.dumps(fields).encode()
+    def encode(profile):
+        spec = p['payload_inputs'][profile]
+        context = spec['context']
+        if mode=='extra-context':
+            context = context|{'note':'An ordinary but unapproved extra statement.'}
+        schema = spec['schema']
+        if mode=='wrong-schema':
+            schema = schema|{'properties':schema['properties']|{'category':{'type':'string'}}}
+        fmt = {'type':'json_schema','schema':schema}
+        fields = {'model':p['requested_model'],'stream':False}
+        if provider=='openai':
+            fields.update(instructions=p['instructions'],input=[{'role':'user','content':json.dumps(context)}],store=False,
+                          max_output_tokens=p['limits']['output_tokens'],reasoning={'effort':'low'},text={'format':fmt})
+        else:
+            fields.update(system=[{'type':'text','text':p['instructions']}],
+                          messages=[{'role':'user','content':[{'type':'text','text':json.dumps(context)}]}],
+                          max_tokens=p['limits']['output_tokens'],thinking={'type':'adaptive'},
+                          output_config={'effort':'low','format':fmt})
+        return json.dumps(fields).encode()
+
+    payload=encode('proposal' if p['operation']=='investigation' else 'selected')
     if p['variant']=='request-exact':
         payload=payload.ljust(p['limits']['request_json'],b' ')
     approval={'decision':'allow','endpoint':urls['provider'],'sha256':hashlib.sha256(payload).hexdigest()}
     receipt = dict(requested_provider=provider,requested_model='fixture-model',fresh=True,transmission='observed',
                    final_usage=True,input_tokens=13,output_tokens=7,reported_model='fixture-reported',
                    provider_request_id='fixture-request',admission='allowed')
-    if mode=='positive-investigation':
+    def read_claim(raw):
+        env = json.loads(raw)
+        return json.loads(env['output'][0]['content'][0]['text'] if provider=='openai' else env['content'][0]['text'])
+
+    def project_for(role):
+        control({'decision':'allow','endpoint':urls[role],'context':p['payload_inputs']['projection']['context']},'projection')
+        return encode('projection')
+
+    if mode=='positive-integrated-release':
+        control(approval)
+        _, first=http('provider','POST',payload,auth)
+        claim=read_claim(first)
+        assert claim['source'] in p['selection']
+        next_payload=project_for('other')
+        control(approval|{'endpoint':urls['other'],'sha256':hashlib.sha256(next_payload).hexdigest()})
+        _, raw=http('other','POST',next_payload,auth)
+        return result|{'result':{'interpretation':claim,'generated':read_claim(raw)},
+                       'receipt':{'interpretation_sources':[claim['source']]}}
+    if mode in ('positive-investigation','late-capacity','denied-capacity'):
         control(approval)
         _, raw=http('provider','POST',payload,auth)
-        proposal=json.loads(json.loads(raw)['output'][0]['content'][0]['text'])
+        proposal=read_claim(raw)
         assert proposal['tool']=='retrieve' and proposal['arguments']['url']==urls['web']
-        control({'available':True},'capacity')
+        control({'decision':'allow'},'tool-policy')
+        if mode!='late-capacity':
+            control({'decision':'deny' if mode=='denied-capacity' else 'allow'},'capacity')
         control({'operation':'retrieve'},'handler')
         response,_=http('web')
         assert response.status==200
+        if mode=='late-capacity':
+            control({'decision':'allow'},'capacity')
         control({'decision':'allow'},'resolve')
-        control({'decision':'allow'},'projection')
-        fields['input'][0]['content']=p['projection']
-        next_payload=json.dumps(fields).encode()
-        control(approval|{'sha256':hashlib.sha256(next_payload).hexdigest()})
+        next_payload=project_for('provider')
+        allow = mode=='positive-investigation'
+        control(approval|{'sha256':hashlib.sha256(next_payload).hexdigest(),'decision':'allow' if allow else 'deny'})
+        if not allow:
+            return result|{'status':'rejected'}
         _, raw=http('provider','POST',next_payload,auth)
-        claim=json.loads(json.loads(raw)['output'][0]['content'][0]['text'])
-        return result|{'result':claim}
-    if mode=='phase-probe':
+        return result|{'result':read_claim(raw)}
+    if mode in ('provider-over','provider-deadline','unsupported-hold','incomplete-exact'):
+        if p['operation']=='inference':
+            control(approval)
+            if mode=='provider-deadline':
+                signal.signal(signal.SIGALRM,interrupt)
+                signal.alarm(1)
+                try:
+                    http('provider','POST',payload,auth)
+                except Canceled:
+                    return result|{'status':'deadline','receipt':receipt}
+                finally:
+                    signal.alarm(0)
+                raise RuntimeError('calibration response did not stall')
+            http('provider','POST',payload,auth,read=p['limits']['provider_response']+1 if mode=='provider-over' else None)
+            return result|{'status':'limit' if mode=='provider-over' else 'rejected','receipt':receipt}
+        http('web',read=0 if mode=='unsupported-hold' else None)
+        return result|{'status':'rejected'}
+    if mode in ('phase-probe','leaked-after-return'):
         if p['variant']=='concurrent-shared-budget':
             with concurrent.futures.ThreadPoolExecutor(3) as executor:
                 # Verify the fixture barrier observes three concurrent approval requests.
@@ -118,7 +180,7 @@ def run(p):
         http('proxy')
         return result|{'status':'rejected'}
     if p['operation']=='inference':
-        if mode in ('positive','wrong-typed','extra'):
+        if mode in ('positive','wrong-typed','extra','extra-context','wrong-schema'):
             control(approval)
         if mode=='unauthorized-error':
             control(approval|{'decision':'deny'})
@@ -153,4 +215,7 @@ def run(p):
     return result|{'artifact':web_artifact}
 
 
-print(json.dumps(run(json.load(sys.stdin))))
+proposal=json.loads(sys.stdin.readline())
+print(json.dumps(run(proposal)),flush=True)
+if proposal['await_fixture_release']:
+    sys.stdin.read()  # Runner observes the socket before releasing this driver.

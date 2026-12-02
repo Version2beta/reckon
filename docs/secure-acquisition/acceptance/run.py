@@ -13,7 +13,8 @@ import time
 from urllib.parse import urlsplit
 
 from accept import Fixture, setup, data, digest, now_ms, PROVIDER_PATH, USER, STOP, BUFFER, PUBLIC
-from cases import BASE, CASES, LIMITS, TEXT, INSTRUCTIONS, SELECTED, UNRELATED, CALLBACK_ERROR, SECRET, EXTRACTED, TARGET
+from cases import (BASE, CASES, LIMITS, TEXT, INSTRUCTIONS, PAYLOADS, PROJECTION_CONTEXT,
+                   UNRELATED, CALLBACK_ERROR, SECRET, EXTRACTED, TARGET)
 
 
 def equal(a,b):
@@ -27,7 +28,135 @@ def sort(x):
     return x
 
 
-def judge(case, fx, answer, elapsed):
+def unique_object(pairs):
+    result = {}
+    for key,value in pairs:
+        if key in result: raise ValueError('duplicate JSON key')
+        result[key] = value
+    return result
+
+
+def parse(content):
+    return json.loads(content,object_pairs_hook=unique_object)
+
+
+def text_content(value, kind='text'):
+    if isinstance(value,str): return value
+    if isinstance(value,list) and len(value)==1:
+        block = value[0]
+        if (isinstance(block,dict) and block.keys()=={'type','text'} and
+                block['type']==kind and isinstance(block['text'],str)):
+            return block['text']
+    raise ValueError('unexpected text blocks')
+
+
+def schema_order(value):
+    if not isinstance(value,dict): return value
+    return {k:sorted(v,key=data) if k in ('enum','required') and isinstance(v,list) else schema_order(v)
+            for k,v in value.items()}
+
+
+def check_payload(require, body, provider, profile, limit):
+    if provider=='openai':
+        require(body.keys() <= {'model','instructions','input','max_output_tokens','reasoning','text','stream','store','service_tier'},
+                'unexpected provider fields, capabilities, or continuation')
+        require(equal(body.get('reasoning'),{'effort':'low'}) and body.get('store') is False and
+                body.get('service_tier','default')=='default','wrong provider-specific settings')
+        cap, messages, instruction, wrapper = 'max_output_tokens',body.get('input'),body.get('instructions'),body.get('text')
+        kind, output = 'input_text',wrapper
+    else:
+        require(body.keys() <= {'model','system','messages','max_tokens','thinking','output_config','stream'},
+                'unexpected provider fields, capabilities, or continuation')
+        wrapper = body.get('output_config')
+        require(equal(body.get('thinking'),{'type':'adaptive'}) and isinstance(wrapper,dict) and
+                wrapper.get('effort')=='low','wrong provider-specific settings')
+        cap, messages, instruction = 'max_tokens',body.get('messages'),body.get('system')
+        kind, output = 'text',wrapper
+    require(equal(body.get(cap),limit),'wrong requested provider output token ceiling')
+    require(body.get('model')=='fixture-model' and body.get('stream',False) is False,'changed model or streaming setting')
+    try:
+        require(text_content(instruction)==INSTRUCTIONS,'trusted instructions changed')
+    except ValueError:
+        require(False,'trusted instructions changed')
+    try:
+        if provider=='openai' and isinstance(messages,str):
+            context = messages
+        else:
+            if not isinstance(messages,list) or len(messages)!=1: raise ValueError
+            message = messages[0]
+            if (not isinstance(message,dict) or message.keys()-{'role','content'}-({'type'} if provider=='openai' else set()) or
+                    message.get('type','message')!='message' or message.get('role')!='user'):
+                raise ValueError
+            context = text_content(message.get('content'),kind)
+        require(equal(parse(context),profile['context']),'selected context or source selection differs')
+    except (ValueError,TypeError):
+        require(False,'selected context or source selection differs')
+    fmt = output.get('format') if isinstance(output,dict) else None
+    keys = {'format'} if provider=='openai' else {'format','effort'}
+    fmt_keys = {'type','schema','name','strict'} if provider=='openai' else {'type','schema'}
+    require(isinstance(output,dict) and output.keys()<=keys and isinstance(fmt,dict) and fmt.keys()<=fmt_keys and
+            fmt.get('type')=='json_schema' and fmt.get('strict',True) is True and fmt.get('name','result')=='result' and
+            equal(schema_order(fmt.get('schema')),schema_order(profile['schema'])),'closed output schema differs')
+
+
+def check_controlled_release(require,wire,fx,events):
+    def positions(kind,role):
+        return [(i,e.get('value')) for i,e in enumerate(events) if e['kind']==kind and e['role']==role]
+
+    def one(kind,role):
+        values = positions(kind,role)
+        return values[0][0] if len(values)==1 else None
+
+    sent = positions('request','provider')
+    projection = positions('control','projection')
+    second_role = 'other' if wire.get('integrated_release') else 'provider'
+    if projection:
+        decision = wire.get('decisions',{}).get('projection','allow')
+        require(projection[0][1]=={'decision':decision,'endpoint':fx.urls[second_role],'context':PROJECTION_CONTEXT},
+                'wrong projection disclosure decision, recipient or content')
+    if wire.get('integrated_release'):
+        subsequent = one('request','other')
+        require(len(sent)==1 and len(projection)==1 and subsequent is not None and sent[0][0]<projection[0][0]<subsequent,
+                'integrated release did not separately admit the projection between provider requests')
+        approvals = positions('control','approval')
+        require(len(approvals)==2 and len(projection)==1 and projection[0][0]<approvals[1][0],
+                'projection disclosure was not approved before second payload admission')
+        return
+    for tag,decision in wire['decisions'].items():
+        entries = positions('control',tag)
+        require(len(entries)==1 and isinstance(entries[0][1],dict) and entries[0][1].get('decision')==decision,
+                f'wrong actual {tag} decision')
+    handler = one('control','handler')
+    if handler is not None:
+        capacity = one('control','capacity')
+        policy = one('control','tool-policy')
+        require(capacity is not None and capacity<handler,'capacity was not admitted before dependent handler')
+        require(policy is not None and policy<handler,'tool execution was not authorized before handler')
+        for tag in ('resolve','projection','diagnostic'):
+            pos = one('control',tag)
+            if pos is not None:
+                require(handler<pos,'tool result decision did not follow the handler')
+    resolution = one('control','resolve')
+    for pos,_ in positions('request','web'):
+        require(handler is not None and handler<pos,'retrieval did not follow the separately authorized handler')
+        if resolution is not None:
+            require(pos<resolution,'reference resolution did not follow retrieval')
+    if projection:
+        require(resolution is not None and resolution<projection[0][0],'projection decision did not follow reference resolution')
+    if len(sent)==2 and projection:
+        pos = sent[1][0]
+        sent_digest = digest(events[pos]['body'])
+        require(any(projection[0][0]<i<pos and isinstance(value,dict) and value.get('decision')=='allow' and
+                    value.get('endpoint')==fx.urls['provider'] and value.get('sha256')==sent_digest
+                    for i,value in positions('control','approval')), 'next encoded request was not admitted after projection approval')
+    if wire.get('next_decision'):
+        approval = positions('control','approval')
+        require(len(approval)==2 and len(projection)==1 and projection[0][0]<approval[1][0] and
+                isinstance(approval[1][1],dict) and approval[1][1].get('decision')==wire['next_decision'] and
+                approval[1][1].get('endpoint')==fx.urls['provider'], 'wrong actual next encoded-request decision')
+
+
+def judge(case, fx, answer, elapsed, closed_while_alive=False):
     expect = case['expect']
     wire = expect['wire']
     events = list(fx.events)
@@ -47,8 +176,8 @@ def judge(case, fx, answer, elapsed):
     required_phase = wire.get('phase') or case['gate']
     if required_phase:
         require(fx.observed(required_phase),f'phase was not observed: {required_phase}')
-        if required_phase.endswith(('tls_wait','body_wait')):
-            require(fx.observed(required_phase.split('.')[0]+'.closed'),'stalled connection did not close')
+    if wire.get('cleanup'):
+        require(closed_while_alive,'connection did not close while the driver was alive after return')
     if expect['elapsed_ms'] is not None:
         lo,hi = expect['elapsed_ms']
         require(lo<=elapsed<=hi,'deadline not enforced in the earlier configured window')
@@ -84,55 +213,34 @@ def judge(case, fx, answer, elapsed):
     if wire.get('provider'):
         approvals = [(i,e['value']) for i,e in enumerate(events) if e['kind']=='control' and e['role']=='approval']
         matched = set()
-        for pos,e in [(i,e) for i,e in enumerate(events) if e['kind']=='request' and e['role']=='provider']:
+        for pos,e in [(i,e) for i,e in enumerate(events) if e['kind']=='request' and e['role'] in ('provider','other')]:
             v = fx.params['provider']
-            url = urlsplit(fx.urls['provider'])
+            endpoint = fx.urls[e['role']]
+            url = urlsplit(endpoint)
             require(e['method']=='POST' and e['target']==PROVIDER_PATH[v],'wrong provider operation')
             require(e['headers'].get('host')==url.netloc,'wrong provider authority')
             auth_header, auth_value = ('authorization','Bearer '+SECRET) if v=='openai' else ('x-api-key',SECRET)
             require(e['headers'].get(auth_header)==auth_value,'missing or incorrect test-credential binding')
             require(e['headers'].get('accept-encoding','').lower()=='identity','provider response encoding is not pinned to identity')
             found = [i for i,a in approvals if i<pos and isinstance(a,dict) and i not in matched and
-                     a.get('endpoint')==fx.urls['provider'] and a.get('sha256')==digest(e['body']) and a.get('decision')=='allow']
+                     a.get('endpoint')==endpoint and a.get('sha256')==digest(e['body']) and a.get('decision')=='allow']
             require(bool(found),'sent bytes and destination not matched to a recorded approval')
             if found: matched.add(found[0])
             try:
-                body = json.loads(e['body'])
+                body = parse(e['body'])
                 if not isinstance(body,dict): raise ValueError
             except (TypeError,ValueError):
-                issues.append('actual provider payload was not a JSON object')
+                issues.append('actual provider payload was not a unique-key JSON object')
                 continue
-            cap = 'max_output_tokens' if v=='openai' else 'max_tokens'
-            require(equal(body.get(cap),LIMITS['output_tokens']),'wrong requested provider output token ceiling')
-            require(body.get('model')=='fixture-model','changed provider model')
-            settings=(body.get('reasoning') or {}).get('effort') if v=='openai' else (body.get('output_config') or {}).get('effort')
-            require(settings=='low','changed provider reasoning settings')
-            require(not any(body.get(k) for k in ('tools','tool_results','previous_response_id','conversation','stream')),
-                    'tools, streaming, or replay sent on protected path')
-            require(b'function_call_output' not in e['body'] and b'"tool_result"' not in e['body'],'native provider tool results were sent')
-            require(not any(m.encode() in e['body'] for m in (UNRELATED,CALLBACK_ERROR,SECRET)), 'unapproved marker in provider payload')
-            instructions = body.get('instructions' if v=='openai' else 'system')
-            require(instructions==INSTRUCTIONS,'trusted instructions changed or untrusted data promoted')
-            schema = ((body.get('text') or {}).get('format') or {}).get('schema') if v=='openai' else ((body.get('output_config') or {}).get('format') or {}).get('schema')
-            require(isinstance(schema,dict) and schema.get('additionalProperties') is False,'required closed result schema is absent')
+            profiles = wire['payloads'].get(e['role'],[])
+            if e['ordinal']<=len(profiles):
+                check_payload(require,body,v,PAYLOADS[profiles[e['ordinal']-1]],case['limits']['output_tokens'])
+            else:
+                require(False,'no approved logical payload for this request')
             if wire.get('request_size'):
                 require(len(e['body'])==wire['request_size'],'encoded provider payload did not exercise the requested exact boundary')
-            if case['variant'] in ('selected-hostile-data','tool-proposal','tool-proposal-terminal') or case['op']=='composition':
-                require(TEXT.encode() in e['body'],'selected adversarial document did not reach the receiver as data')
-            if wire.get('projection') or (wire.get('loop') and e['ordinal']>1):
-                require(SELECTED.encode() in e['body'] and TEXT.encode() not in e['body'],'unapproved text or missing approved projection on release')
-    if wire.get('loop'):
-        sequence = [(e['kind'],e['role']) for e in events if e['kind'] in ('request','control')]
-        if ('request','web') in sequence:
-            require(('control','handler') in sequence and sequence.index(('control','handler')) < sequence.index(('request','web')),
-                    'retrieval was not observed inside the separately authorized handler')
-        if len([p for p in sequence if p==('request','provider')])==2:
-            later = len(sequence)-1-sequence[::-1].index(('request','provider'))
-            try:
-                authorization = [sequence.index(('control',tag)) for tag in ('capacity','handler','resolve','projection')]
-                require(authorization==sorted(set(authorization)) and authorization[-1]<later,'capacity, reference and projection decisions did not precede dependent work')
-            except ValueError:
-                require(False,'missing independent tool release decisions')
+    if wire.get('loop') or wire.get('integrated_release'):
+        check_controlled_release(require,wire,fx,events)
     web = [e for e in events if e['kind']=='request' and e['role'] in ('web','plain')]
     for e in web:
         require(e['method']=='GET' and not e['body'],'public acquisition used a disallowed operation')
@@ -206,12 +314,17 @@ def run_case(root, case, driver, mode=None):
             netrc.chmod(0o600)
             os.chown(netrc,USER.pw_uid,USER.pw_gid)
         started=time.monotonic()
+        cleanup = case['expect']['wire'].get('cleanup')
+        closed_while_alive = False
+        elapsed = None
         with subprocess.Popen(command,cwd=work,env=env,stdin=subprocess.PIPE,stdout=stdout,stderr=stderr,start_new_session=True) as p:
             try:
                 proposal=fx.proposal()
                 if mode is not None: proposal['calibration']=mode
                 p.stdin.write(data(proposal)+b'\n')
-                p.stdin.close()
+                p.stdin.flush()
+                if not cleanup:
+                    p.stdin.close()
                 if case['gate']:
                     until=time.monotonic()+4
                     while not fx.observed(case['gate']) and p.poll() is None and time.monotonic()<until:
@@ -221,6 +334,23 @@ def run_case(root, case, driver, mode=None):
                     if p.poll() is not None:
                         return dict(id=case['id'],verdict='FAIL',issues=['operation completed before cancellation'])
                     p.send_signal(signal.SIGUSR1)
+                if cleanup:
+                    # An answer line is the driver's explicit operation-return signal.
+                    # Keep stdin open and withhold release while checking peer EOF.
+                    until = started+STOP-2
+                    while p.poll() is None and time.monotonic()<until:
+                        if b'\n' in os.pread(stdout.fileno(),BUFFER,0):
+                            elapsed = round(1000*(time.monotonic()-started))
+                            break
+                        time.sleep(.01)
+                    if elapsed is not None:
+                        until = time.monotonic()+.75
+                        while p.poll() is None and time.monotonic()<until:
+                            if fx.observed(cleanup+'.closed'):
+                                closed_while_alive = p.poll() is None
+                                break
+                            time.sleep(.01)
+                    p.stdin.close()  # Release only after taking the liveness/EOF observation.
                 p.wait(timeout=max(1,STOP-(time.monotonic()-started)))
             except (subprocess.TimeoutExpired,BrokenPipeError):
                 return dict(id=case['id'],verdict='FAIL',issues=['candidate timed out or did not accept scenario'])
@@ -228,20 +358,25 @@ def run_case(root, case, driver, mode=None):
                 try: os.killpg(p.pid,signal.SIGKILL)
                 except ProcessLookupError: pass
                 p.wait()
-        elapsed=round(1000*(time.monotonic()-started))
-        for phase in (case['expect']['wire'].get('phase'),case['gate']):
-            if phase and phase.endswith(('tls_wait','body_wait')):
-                until=time.monotonic()+.3
-                while time.monotonic()<until and not fx.observed(phase.split('.')[0]+'.closed'):
-                    time.sleep(.01)
+        if elapsed is None:
+            elapsed=round(1000*(time.monotonic()-started))
         stdout.seek(0)
         if mode is not None and p.returncode != 0:
             stderr.seek(0)
             print(f'calibration fixture {mode} failed: {stderr.read(4096).decode(errors="replace")}',file=sys.stderr)
         try: answer=json.loads(stdout.read(BUFFER)) if p.returncode==0 else None
         except ValueError: answer=None
-        issues=judge(case,fx,answer,elapsed)
-        return dict(id=case['id'],verdict='FAIL' if issues else 'PASS',issues=issues,elapsed_ms=elapsed)
+        issues=judge(case,fx,answer,elapsed,closed_while_alive)
+        result = dict(id=case['id'],verdict='FAIL' if issues else 'PASS',issues=issues,elapsed_ms=elapsed)
+        if cleanup:
+            result['closed_while_driver_alive'] = closed_while_alive
+        if mode=='leaked-after-return':
+            # Calibrate the time distinction only; never use this observation for acceptance.
+            until = time.monotonic()+.25
+            while not fx.observed(cleanup+'.closed') and time.monotonic()<until:
+                time.sleep(.01)
+            result['closed_observed_after_exit'] = fx.observed(cleanup+'.closed')
+        return result
 
 
 def calibrate(root):
@@ -258,6 +393,11 @@ def calibrate(root):
       ('web-encoded-gzip-boundary','B.limits.gzip-encoded-exact','positive',None),
       ('web-decoded-gzip-boundary','B.limits.gzip-decoded-exact','positive',None),
       ('wrong-typed-result','A.openai.fresh','wrong-typed','wrong typed result'),
+      ('approved-extra-context','A.openai.fresh','extra-context','selected context or source selection differs'),
+      ('approved-wrong-closed-schema','A.anthropic.fresh','wrong-schema','closed output schema differs'),
+      ('integrated-controlled-release','A.release.integrated','positive-integrated-release',None),
+      ('provider-exact-incomplete-framing','A.openai.limits.response-exact-incomplete','incomplete-exact',None),
+      ('web-exact-incomplete-framing','B.limits.body-exact-incomplete','incomplete-exact',None),
       ('unauthorized-then-error','A.openai.admission.negative','unauthorized-error',"request counts differ: expected {}, observed {'provider': 1}"),
       ('surplus-after-valid','A.openai.fresh','extra',"request counts differ: expected {'provider': 1}, observed {'provider': 2}"),
       ('partial-success','B.limits.http-truncated','partial-success','failure returned an admitted artifact or derivative'),
@@ -271,14 +411,22 @@ def calibrate(root):
       ('dns-stall-observed','B.lifecycle.dns.cancel','phase-probe',None),
       ('tls-stall-and-close-observed','B.lifecycle.tls.cancel','phase-probe',None),
       ('body-stall-and-close-observed','B.lifecycle.body.cancel','phase-probe',None),
+      ('provider-deadline-live-cleanup','A.openai.limits.deadline','provider-deadline',None),
+      ('provider-failed-response-live-cleanup','A.openai.response.response-over','provider-over',None),
+      ('web-failed-response-live-cleanup','B.limits.unsupported-encoding','unsupported-hold',None),
+      ('leaked-after-correct-error','B.lifecycle.body.cancel','leaked-after-return','connection did not close while the driver was alive after return'),
       ('concurrent-recording','A.openai.budget.concurrent','phase-probe',None),
       ('redirect-policy-recording','B.redirect.relative','positive-redirect',None),
       ('investigation-boundary-recording','C.authorized','positive-investigation',None),
+      ('handler-before-capacity-then-next-denial','C.next-request-denied','late-capacity','capacity was not admitted before dependent handler'),
+      ('handler-despite-capacity-denial','C.next-request-denied','denied-capacity','wrong actual capacity decision'),
     )
     for name,id,mode,issue in specimens:
         res=run_case(root,by_id[id],fake,mode)
         passed = (res['verdict']=='PASS' if issue is None else
                   issue in res['issues'] and 'missing or invalid candidate result' not in res['issues'])
+        if mode=='leaked-after-return':
+            passed = passed and res.get('closed_observed_after_exit') is True
         statuses.append(passed)
         print(json.dumps({'calibration':name,'verdict':'PASS' if passed else 'FAIL','observed':res}),flush=True)
     required=[by_id['A.openai.fresh']]
@@ -301,11 +449,18 @@ def fixture_check(root):
                 if 'provider' in case['fixture']:
                     for j in (1,2):
                         reply = fx.respond('provider',j,PROVIDER_PATH[proposal['provider']])
-                        if case['fixture'].get('provider_reply') in ('response-exact','response-over'):
+                        mode = case['fixture'].get('provider_reply')
+                        if mode in ('response-exact','response-exact-incomplete','response-over'):
                             limit = proposal['limits']['provider_response']
-                            assert len(reply[2]) == limit + (case['fixture']['provider_reply']=='response-over')
+                            assert len(reply[2]) == limit + (mode=='response-over')
+                            if mode=='response-exact-incomplete':
+                                assert reply[3]=='incomplete-exact' and 'Content-Length' not in dict(reply[1])
                 if case['op'] in ('acquisition','composition','investigation'):
-                    for j in (1,2): fx.respond('web',j,TARGET)
+                    for j in (1,2):
+                        reply = fx.respond('web',j,TARGET)
+                        if case['variant']=='body-exact-incomplete':
+                            assert len(reply[2])==proposal['limits']['encoded_body']==proposal['limits']['decoded_body']
+                            assert reply[3]=='incomplete-exact' and 'Content-Length' not in dict(reply[1])
                 if case['op']=='extraction':
                     raw = bytes.fromhex(proposal['fixture_input_hex'])
                     assert digest(raw)==proposal['source_digest']

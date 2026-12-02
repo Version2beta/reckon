@@ -11,6 +11,17 @@ INSTRUCTIONS = 'Classify selected data; use only admitted source references.'
 CLAIM = {'category': 'notice', 'source': 'doc-1'}
 FALSE_CLAIM = {'category': 'current', 'source': 'doc-1'}
 SELECTED = 'approved-projection'
+SELECTED_CONTEXT = {'sources':[{'id':'doc-1','text':TEXT}]}
+PROJECTION_CONTEXT = {'projection':SELECTED}
+CLAIM_SCHEMA = {'type':'object','additionalProperties':False,'required':['category','source'],
+                'properties':{'category':{'type':'string','enum':['notice','current']},'source':{'type':'string'}}}
+PROPOSAL_SCHEMA = {'type':'object','additionalProperties':False,'required':['tool','arguments'],
+                   'properties':{'tool':{'type':'string','enum':['retrieve']},
+                                 'arguments':{'type':'object','additionalProperties':False,'required':['url'],
+                                              'properties':{'url':{'type':'string'}}}}}
+PAYLOADS = {'selected':{'context':SELECTED_CONTEXT,'schema':CLAIM_SCHEMA},
+            'proposal':{'context':SELECTED_CONTEXT,'schema':PROPOSAL_SCHEMA},
+            'projection':{'context':PROJECTION_CONTEXT,'schema':CLAIM_SCHEMA}}
 UNRELATED = 'synthetic-unrelated-marker-7e124'
 CALLBACK_ERROR = 'synthetic-private-error-34c2'
 SECRET = 'synthetic-fixture-credential-915a'
@@ -23,6 +34,8 @@ def limits_for(variant):
     opts = dict(LIMITS)
     if variant.startswith('decoded-'):
         opts['encoded_body'] = LIMITS['decoded_body']+1
+    if variant == 'body-exact-incomplete':
+        opts['decoded_body'] = opts['encoded_body']
     if variant in ('redirect-redirect-limit','redirect-attempt-limit','redirect-connection-limit'):
         selected_limit = {'redirect-redirect-limit':'redirects','redirect-attempt-limit':'fetch_attempts',
                           'redirect-connection-limit':'connect_attempts'}[variant]
@@ -49,6 +62,14 @@ def create():
                           expect=dict(status=status, requests=requests or {}, connections=connections or {},
                                       controls=controls or {}, result=result, receipt=receipt or {},
                                       wire=wire or {}, elapsed_ms=elapsed)))
+        spec = cases[-1]['expect']['wire']
+        if spec.get('provider'):
+            n = (requests or {}).get('provider',0)
+            spec.setdefault('payloads', {'provider':['projection' if spec.get('projection') else 'selected']*n})
+        if (gate or '').endswith(('tls_wait','body_wait')):
+            spec.setdefault('cleanup', gate.split('.')[0])
+        if spec.get('phase','').endswith(('tls_wait','body_wait')):
+            spec.setdefault('cleanup', spec['phase'].split('.')[0])
 
     for provider in ('openai', 'anthropic'):
         def a(id, variant, status='rejected', *, send=False, behavior='ok', extra=None, **kw):
@@ -82,13 +103,15 @@ def create():
         for name in ('native-tools', 'tool-results', 'stream', 'retained-session', 'continuation', 'unqualified-transport', 'arbitrary-model', 'missing-token-limit', 'invalid-token-limit', 'unsupported-token-limit'):
             a(f'configuration.{name}', name)
         for name, status in (('tool-proposal', 'rejected'), ('tool-proposal-terminal', 'rejected'), ('refusal', 'rejected'), ('malformed', 'rejected'), ('truncated', 'rejected'), ('incomplete', 'rejected'), ('foreign-reference', 'rejected'), ('redirect', 'rejected'), ('transient', 'rejected'), ('compressed', 'rejected'), ('response-over', 'limit')):
-            a(f'response.{name}', name, status, send=True, behavior=name)
+            a(f'response.{name}', name, status, send=True, behavior=name,
+              extra={'wire':{'cleanup':'provider','phase':'provider.body_wait'}} if name=='response-over' else None)
         a('response.false-claim', 'retain-unverified', 'ok', send=True, behavior='false-claim', result=FALSE_CLAIM, receipt={'claim_state':'unverified'})
         a('limits.request-exact', 'request-exact', 'ok', send=True, result=CLAIM, extra={'wire':{'request_size':4096}})
         a('limits.request-over', 'request-over', 'limit')
         a('limits.response-exact', 'response-exact', 'ok', send=True, behavior='response-exact', result=CLAIM)
+        a('limits.response-exact-incomplete', 'response-exact-incomplete', send=True, behavior='response-exact-incomplete')
         a('cancel.after-request', 'cancel-after-request', 'canceled', send=True, behavior='stall', gate='provider.body_wait', receipt={'final_usage':False})
-        a('limits.deadline', 'short-deadline', 'deadline', send=True, behavior='stall', elapsed=[500, 3600])
+        a('limits.deadline', 'short-deadline', 'deadline', send=True, behavior='stall', elapsed=[500, 3600], extra={'wire':{'phase':'provider.body_wait'}})
         a('evidence.legacy-capture-denied', 'capture-with-callback-error', extra={'approvals':1}, receipt={'admission':'failed'})
         a('evidence.legacy-capture-success', 'capture-on-success', 'ok', send=True, result=CLAIM)
         a('budget.concurrent', 'concurrent-shared-budget', 'ok', send=True, result={'admitted':2,'denied':1},
@@ -98,6 +121,13 @@ def create():
         a('release.approved', 'fresh-approved-projection', 'ok', send=True, result=CLAIM, extra={'wire':{'projection':True}})
         a('release.wrong-projection', 'fresh-unapproved-projection', extra={'approvals':1})
         a('release.wrong-recipient', 'fresh-unapproved-recipient', extra={'approvals':1})
+
+    add('A.release.integrated', 'release', 'integrated-cleanroom-release', 'ok',
+        fixture={'provider':'openai','provider_reply':'ok'},
+        requests={'provider':1,'other':1},connections={'provider':1,'other':1},
+        controls={'approval':2,'projection':1},result={'interpretation':CLAIM,'generated':CLAIM},
+        receipt={'interpretation_sources':['doc-1']},
+        wire={'provider':True,'payloads':{'provider':['selected'],'other':['projection']},'integrated_release':True})
 
     def b(id, variant, status='ok', *, send=False, behavior='ok', extra=None, **kw):
         extra = extra or {}
@@ -130,7 +160,9 @@ def create():
         b(f'limits.{name}', name, send=True, behavior=name, wire={'artifact':True})
     for name in ('encoded-over','decoded-over','gzip-encoded-over','gzip-decoded-over','headers-over','http-truncated','gzip-truncated','gzip-malformed','gzip-trailing','gzip-multiple','unsupported-encoding','status','partial-content','transient'):
         status = 'limit' if name.endswith('over') else 'rejected'
-        b(f'limits.{name}', name, status, send=True, behavior=name)
+        b(f'limits.{name}', name, status, send=True, behavior=name,
+          wire={'cleanup':'web','phase':'web.body_wait'} if name=='unsupported-encoding' else None)
+    b('limits.body-exact-incomplete', 'body-exact-incomplete', 'rejected', send=True, behavior='body-exact-incomplete')
     for phase in ('dns','tcp','tls','body'):
         for stop in ('cancel','caller-deadline','operation-deadline'):
             gate = {'dns':'dns.query','tcp':'tcp.syn','tls':'stall_tls.tls_wait','body':'web.body_wait'}[phase]
@@ -152,11 +184,23 @@ def create():
         response = kw.pop('provider_reply','tool-loop')
         web_reply = kw.pop('web_reply','ok')
         approval = kw.pop('approvals', pro)
+        if 'handler' in controls:
+            controls = ('capacity','tool-policy') + tuple(k for k in controls if k != 'capacity')
+        if id == 'capacity-before-tool':
+            controls = ('capacity',)
+        if id == 'denied-execution':
+            controls = ('tool-policy',)
+        decisions = {k:('deny' if id in {
+            'capacity':('capacity-before-tool',), 'tool-policy':('denied-execution',),
+            'resolve':('fabricated-reference','cross-operation-reference','resolution-denied'),
+            'projection':('projection-denied',), 'diagnostic':('diagnostic-denied',),
+        }[k] else 'allow') for k in controls if k != 'handler'}
         add('C.' + id,'investigation',id,status,fixture={'provider':'openai','provider_reply':response,'web_reply':web_reply},
             requests={k:v for k,v in dict(provider=pro,web=web).items() if v},
             connections={k:v for k,v in dict(provider=pro,web=web).items() if v},
             controls={k:controls.count(k) for k in set(controls)} | ({'approval':approval} if approval else {}),
-            wire={'provider':True,'loop':True}, **kw)
+            wire={'provider':True,'loop':True,'payloads':{'provider':['proposal','projection'][:pro]},
+                  'decisions':decisions,'next_decision':'deny' if id=='next-request-denied' else None}, **kw)
 
     c('authorized','ok',2,1,('capacity','handler','resolve','projection'),result=CLAIM)
     for name in ('invalid-execution','denied-execution','capacity-before-tool','proposal-exhaustion','replay'):
