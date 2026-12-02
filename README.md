@@ -92,7 +92,7 @@ A valid structured response does not establish that its claims are true. Semanti
 
 ## Boundaries
 
-Go is the orchestrator. The library does not provide a workflow language, graph engine, business process manager, general-purpose agent hierarchy, autonomous planning framework, knowledge database, retrieval system, durable execution engine, or sandbox.
+Go is the orchestrator. The library does not provide a workflow language, graph engine, business process manager, general-purpose agent hierarchy, autonomous planning framework, knowledge database, general-purpose retrieval system, durable execution engine, or sandbox. Optional mechanisms for bounded HTTP acquisition and protected inference fit this boundary: Go still selects sources, authorizes disclosures, and owns effects.
 
 Application code owns business rules, application state, knowledge representations, authorization decisions, persistence, and orchestration. The library supplies execution mechanisms and enforceable boundaries for model interactions. It is not a substitute for application-level security or isolation.
 
@@ -114,6 +114,12 @@ Initial library acceptance must demonstrate:
 - The Comps selection use case, with independently validated output and no model calls in explicit-selection mode.
 
 Use focused behavioral tests and native Go checks, including race tests where concurrency is involved. Live requests require separate authorization, supported credentials and agreed limits. If unavailable, report the live acceptance obligation as unverified rather than substituting offline evidence.
+
+## Proposed extension: controlled information acquisition and inference
+
+The [controlled information acquisition and inference README](docs/secure-acquisition/README.md) proposes opt-in authorization of the exact encoded request before provider dispatch, fresh tool-free interpretation in `reckon/cleanroom`, and policy-bound public HTTP retrieval in `reckon/web`. It also proposes Go-controlled investigation that separately authorizes tool calls and what their results disclose, and evaluates whether a supported subscription route can meet the protected-dispatch contract.
+
+These capabilities are not implemented. The proposal preserves ordinary inference and tool APIs and calls for one readme-loop invocation with independently owned acceptance established before feature implementation.
 
 ## Development status
 
