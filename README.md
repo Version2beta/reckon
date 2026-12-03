@@ -119,7 +119,7 @@ Use focused behavioral tests and native Go checks, including race tests where co
 
 Use opt-in authorization of the exact encoded request before direct provider dispatch, fresh tool-free interpretation in `reckon/cleanroom`, and policy-bound public HTTP retrieval in `reckon/web`. A Go-controlled investigation can authorize a tool call separately from disclosing its result. Existing inference and tool APIs do not require protected configuration.
 
-See the [usage and offline examples](examples/secureacquisition/README.md) and the [controlled information acquisition contract](docs/secure-acquisition/README.md). Subscription-backed authentication is deferred. Offline fixture evidence does not qualify any live route.
+See the [usage and offline examples](examples/secureacquisition/README.md) and the [controlled information acquisition contract](docs/secure-acquisition/README.md). The acceptance owner [approved A–C against the offline behavioral contract](docs/secure-acquisition/acceptance-decision.md). Live provider qualification is separate and remains unverified. Subscription-backed authentication is deferred.
 
 ## Development status
 
