@@ -1,0 +1,191 @@
+go version go1.27.2 darwin/arm64
+=== RUN   TestTypedCompositionAndEncodings
+--- PASS: TestTypedCompositionAndEncodings (0.00s)
+=== RUN   TestTypedFailureNeverReturnsValue
+=== RUN   TestTypedFailureNeverReturnsValue/{"count":"2"}complete
+=== RUN   TestTypedFailureNeverReturnsValue/{"count":null}complete
+=== RUN   TestTypedFailureNeverReturnsValue/{"count":2,"count":3}complete
+=== RUN   TestTypedFailureNeverReturnsValue/{"count":2}_{}complete
+=== RUN   TestTypedFailureNeverReturnsValue/{}complete
+=== RUN   TestTypedFailureNeverReturnsValue/{"count":2,"extra":1}complete
+=== RUN   TestTypedFailureNeverReturnsValue/{"count":2}incomplete
+=== RUN   TestTypedFailureNeverReturnsValue/{"count":2}refused
+--- PASS: TestTypedFailureNeverReturnsValue (0.00s)
+    --- PASS: TestTypedFailureNeverReturnsValue/{"count":"2"}complete (0.00s)
+    --- PASS: TestTypedFailureNeverReturnsValue/{"count":null}complete (0.00s)
+    --- PASS: TestTypedFailureNeverReturnsValue/{"count":2,"count":3}complete (0.00s)
+    --- PASS: TestTypedFailureNeverReturnsValue/{"count":2}_{}complete (0.00s)
+    --- PASS: TestTypedFailureNeverReturnsValue/{}complete (0.00s)
+    --- PASS: TestTypedFailureNeverReturnsValue/{"count":2,"extra":1}complete (0.00s)
+    --- PASS: TestTypedFailureNeverReturnsValue/{"count":2}incomplete (0.00s)
+    --- PASS: TestTypedFailureNeverReturnsValue/{"count":2}refused (0.00s)
+=== RUN   TestBudgetAdmissionAcrossConcurrentRequests
+--- PASS: TestBudgetAdmissionAcrossConcurrentRequests (0.00s)
+=== RUN   TestUnboundedPriceRefusesDispatch
+--- PASS: TestUnboundedPriceRefusesDispatch (0.00s)
+=== RUN   TestToolFailureAndAuthorizationUseValidatedArguments
+--- PASS: TestToolFailureAndAuthorizationUseValidatedArguments (0.00s)
+=== RUN   TestToolDispatchKeepsSelectedHandler
+--- PASS: TestToolDispatchKeepsSelectedHandler (0.00s)
+=== RUN   TestBoundedInvestigation
+--- PASS: TestBoundedInvestigation (0.00s)
+=== RUN   TestProviderRawExecutionWithExplicitReasoning
+=== RUN   TestProviderRawExecutionWithExplicitReasoning/openai
+=== RUN   TestProviderRawExecutionWithExplicitReasoning/anthropic
+--- PASS: TestProviderRawExecutionWithExplicitReasoning (0.00s)
+    --- PASS: TestProviderRawExecutionWithExplicitReasoning/openai (0.00s)
+    --- PASS: TestProviderRawExecutionWithExplicitReasoning/anthropic (0.00s)
+=== RUN   TestAnthropicRejectsConflictingThinkingModes
+--- PASS: TestAnthropicRejectsConflictingThinkingModes (0.00s)
+=== RUN   TestProviderTypedRequests
+=== RUN   TestProviderTypedRequests/openai
+=== RUN   TestProviderTypedRequests/anthropic
+--- PASS: TestProviderTypedRequests (0.00s)
+    --- PASS: TestProviderTypedRequests/openai (0.00s)
+    --- PASS: TestProviderTypedRequests/anthropic (0.00s)
+=== RUN   TestProviderStreamingTerminalAndInterruption
+=== RUN   TestProviderStreamingTerminalAndInterruption/openai
+=== RUN   TestProviderStreamingTerminalAndInterruption/openai/complete
+=== RUN   TestProviderStreamingTerminalAndInterruption/openai/truncated
+=== RUN   TestProviderStreamingTerminalAndInterruption/openai/observer
+=== RUN   TestProviderStreamingTerminalAndInterruption/openai/observer_not_sent
+=== RUN   TestProviderStreamingTerminalAndInterruption/openai/cancel
+=== RUN   TestProviderStreamingTerminalAndInterruption/anthropic
+=== RUN   TestProviderStreamingTerminalAndInterruption/anthropic/complete
+=== RUN   TestProviderStreamingTerminalAndInterruption/anthropic/truncated
+=== RUN   TestProviderStreamingTerminalAndInterruption/anthropic/observer
+=== RUN   TestProviderStreamingTerminalAndInterruption/anthropic/observer_not_sent
+=== RUN   TestProviderStreamingTerminalAndInterruption/anthropic/cancel
+--- PASS: TestProviderStreamingTerminalAndInterruption (0.00s)
+    --- PASS: TestProviderStreamingTerminalAndInterruption/openai (0.00s)
+        --- PASS: TestProviderStreamingTerminalAndInterruption/openai/complete (0.00s)
+        --- PASS: TestProviderStreamingTerminalAndInterruption/openai/truncated (0.00s)
+        --- PASS: TestProviderStreamingTerminalAndInterruption/openai/observer (0.00s)
+        --- PASS: TestProviderStreamingTerminalAndInterruption/openai/observer_not_sent (0.00s)
+        --- PASS: TestProviderStreamingTerminalAndInterruption/openai/cancel (0.00s)
+    --- PASS: TestProviderStreamingTerminalAndInterruption/anthropic (0.00s)
+        --- PASS: TestProviderStreamingTerminalAndInterruption/anthropic/complete (0.00s)
+        --- PASS: TestProviderStreamingTerminalAndInterruption/anthropic/truncated (0.00s)
+        --- PASS: TestProviderStreamingTerminalAndInterruption/anthropic/observer (0.00s)
+        --- PASS: TestProviderStreamingTerminalAndInterruption/anthropic/observer_not_sent (0.00s)
+        --- PASS: TestProviderStreamingTerminalAndInterruption/anthropic/cancel (0.00s)
+=== RUN   TestProviderFailureDoesNotRedirectOrRetry
+=== RUN   TestProviderFailureDoesNotRedirectOrRetry/openai
+=== RUN   TestProviderFailureDoesNotRedirectOrRetry/openai/0
+=== RUN   TestProviderFailureDoesNotRedirectOrRetry/openai/307
+=== RUN   TestProviderFailureDoesNotRedirectOrRetry/openai/429
+=== RUN   TestProviderFailureDoesNotRedirectOrRetry/openai/500
+=== RUN   TestProviderFailureDoesNotRedirectOrRetry/anthropic
+=== RUN   TestProviderFailureDoesNotRedirectOrRetry/anthropic/0
+=== RUN   TestProviderFailureDoesNotRedirectOrRetry/anthropic/307
+=== RUN   TestProviderFailureDoesNotRedirectOrRetry/anthropic/429
+=== RUN   TestProviderFailureDoesNotRedirectOrRetry/anthropic/500
+--- PASS: TestProviderFailureDoesNotRedirectOrRetry (0.00s)
+    --- PASS: TestProviderFailureDoesNotRedirectOrRetry/openai (0.00s)
+        --- PASS: TestProviderFailureDoesNotRedirectOrRetry/openai/0 (0.00s)
+        --- PASS: TestProviderFailureDoesNotRedirectOrRetry/openai/307 (0.00s)
+        --- PASS: TestProviderFailureDoesNotRedirectOrRetry/openai/429 (0.00s)
+        --- PASS: TestProviderFailureDoesNotRedirectOrRetry/openai/500 (0.00s)
+    --- PASS: TestProviderFailureDoesNotRedirectOrRetry/anthropic (0.00s)
+        --- PASS: TestProviderFailureDoesNotRedirectOrRetry/anthropic/0 (0.00s)
+        --- PASS: TestProviderFailureDoesNotRedirectOrRetry/anthropic/307 (0.00s)
+        --- PASS: TestProviderFailureDoesNotRedirectOrRetry/anthropic/429 (0.00s)
+        --- PASS: TestProviderFailureDoesNotRedirectOrRetry/anthropic/500 (0.00s)
+=== RUN   TestProviderReceivesContextCancellation
+=== RUN   TestProviderReceivesContextCancellation/openai
+=== RUN   TestProviderReceivesContextCancellation/anthropic
+--- PASS: TestProviderReceivesContextCancellation (0.00s)
+    --- PASS: TestProviderReceivesContextCancellation/openai (0.00s)
+    --- PASS: TestProviderReceivesContextCancellation/anthropic (0.00s)
+=== RUN   TestProviderTerminalFailures
+=== RUN   TestProviderTerminalFailures/openai_provider_refused_request
+=== RUN   TestProviderTerminalFailures/openai_<nil>
+=== RUN   TestProviderTerminalFailures/openai_provider_response_incomplete
+=== RUN   TestProviderTerminalFailures/anthropic_provider_refused_request
+=== RUN   TestProviderTerminalFailures/anthropic_provider_response_incomplete
+--- PASS: TestProviderTerminalFailures (0.00s)
+    --- PASS: TestProviderTerminalFailures/openai_provider_refused_request (0.00s)
+    --- PASS: TestProviderTerminalFailures/openai_<nil> (0.00s)
+    --- PASS: TestProviderTerminalFailures/openai_provider_response_incomplete (0.00s)
+    --- PASS: TestProviderTerminalFailures/anthropic_provider_refused_request (0.00s)
+    --- PASS: TestProviderTerminalFailures/anthropic_provider_response_incomplete (0.00s)
+=== RUN   TestProviderToolContinuation
+=== RUN   TestProviderToolContinuation/openai
+=== RUN   TestProviderToolContinuation/anthropic
+--- PASS: TestProviderToolContinuation (0.00s)
+    --- PASS: TestProviderToolContinuation/openai (0.00s)
+    --- PASS: TestProviderToolContinuation/anthropic (0.00s)
+=== RUN   ExampleGenerate
+--- PASS: ExampleGenerate (0.00s)
+=== RUN   ExampleGenerate_template
+--- PASS: ExampleGenerate_template (0.00s)
+=== RUN   ExampleGenerate_composition
+--- PASS: ExampleGenerate_composition (0.00s)
+=== RUN   ExampleInvestigate
+--- PASS: ExampleInvestigate (0.00s)
+PASS
+ok  	github.com/Version2beta/reckon	1.427s
+?   	github.com/Version2beta/reckon/anthropic	[no test files]
+?   	github.com/Version2beta/reckon/cleanroom	[no test files]
+=== RUN   TestSelectionContract
+=== RUN   TestSelectionContract/explicit
+=== RUN   TestSelectionContract/explicit_empty
+=== RUN   TestSelectionContract/requested
+=== RUN   TestSelectionContract/variable
+=== RUN   TestSelectionContract/over_requested
+=== RUN   TestSelectionContract/over_ceiling
+=== RUN   TestSelectionContract/wrong_count
+=== RUN   TestSelectionContract/outside_inventory
+=== RUN   TestSelectionContract/duplicate
+=== RUN   TestSelectionContract/blank_reason
+--- PASS: TestSelectionContract (0.00s)
+    --- PASS: TestSelectionContract/explicit (0.00s)
+    --- PASS: TestSelectionContract/explicit_empty (0.00s)
+    --- PASS: TestSelectionContract/requested (0.00s)
+    --- PASS: TestSelectionContract/variable (0.00s)
+    --- PASS: TestSelectionContract/over_requested (0.00s)
+    --- PASS: TestSelectionContract/over_ceiling (0.00s)
+    --- PASS: TestSelectionContract/wrong_count (0.00s)
+    --- PASS: TestSelectionContract/outside_inventory (0.00s)
+    --- PASS: TestSelectionContract/duplicate (0.00s)
+    --- PASS: TestSelectionContract/blank_reason (0.00s)
+PASS
+ok  	github.com/Version2beta/reckon/examples/comps	1.394s
+=== RUN   Example_extraction
+--- PASS: Example_extraction (0.00s)
+=== RUN   Example_refusingProviderDisclosure
+--- PASS: Example_refusingProviderDisclosure (0.00s)
+PASS
+ok  	github.com/Version2beta/reckon/examples/secureacquisition	1.411s
+?   	github.com/Version2beta/reckon/internal/jsonvalue	[no test files]
+?   	github.com/Version2beta/reckon/internal/protect	[no test files]
+?   	github.com/Version2beta/reckon/internal/wire	[no test files]
+?   	github.com/Version2beta/reckon/openai	[no test files]
+=== RUN   TestAdmissionUsesCanonicalTargetWithoutReorderingQuery
+--- PASS: TestAdmissionUsesCanonicalTargetWithoutReorderingQuery (0.00s)
+=== RUN   TestAmbiguousDestinationsAreNotAdmitted
+--- PASS: TestAmbiguousDestinationsAreNotAdmitted (0.00s)
+=== RUN   TestHeaderBudgetDoesNotCountReadAheadBody
+--- PASS: TestHeaderBudgetDoesNotCountReadAheadBody (0.00s)
+PASS
+ok  	github.com/Version2beta/reckon/web	1.394s
+
+PASS: go test -race -count=1 -v ./...
+PASS: go vet ./... and Linux binding vet
+=== RUN   TestSelectBatch
+--- PASS: TestSelectBatch (0.01s)
+=== RUN   TestReckonBatchHandoff
+=== RUN   TestReckonBatchHandoff/explicit
+=== RUN   TestReckonBatchHandoff/requested
+=== RUN   TestReckonBatchHandoff/variable
+=== RUN   TestReckonBatchHandoff/outside_inventory
+=== RUN   TestReckonBatchHandoff/over_ceiling
+--- PASS: TestReckonBatchHandoff (0.02s)
+    --- PASS: TestReckonBatchHandoff/explicit (0.00s)
+    --- PASS: TestReckonBatchHandoff/requested (0.01s)
+    --- PASS: TestReckonBatchHandoff/variable (0.00s)
+    --- PASS: TestReckonBatchHandoff/outside_inventory (0.00s)
+    --- PASS: TestReckonBatchHandoff/over_ceiling (0.00s)
+PASS
+ok  	makeready/tools/comps/internal/cli	0.248s
+PASS: pinned Comps integration at 3dc7a0bcdf4d8e22f1861cbd1571d9d83adf442d
