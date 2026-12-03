@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"reflect"
+	"strings"
 	"syscall"
 	"time"
 
@@ -50,6 +52,21 @@ type answer struct {
 	Derivative         fields `json:"derivative,omitempty"`
 	RepeatedDerivative fields `json:"repeated_derivative,omitempty"`
 	ExposedEvidence    fields `json:"exposed_evidence,omitempty"`
+	CallerContext      string `json:"caller_context"`
+	FailureOutputs     fields `json:"failure_outputs,omitempty"`
+}
+
+// Preserve values returned with an error. A Go zero value with an error does
+// not imply a usable result. Non-nil pointers remain observable even when
+// they point to a zero-valued artifact.
+func (a *answer) failure(stage string, v any, err error) {
+	if err == nil || v == nil || reflect.ValueOf(v).IsZero() {
+		return
+	}
+	if a.FailureOutputs == nil {
+		a.FailureOutputs = fields{}
+	}
+	a.FailureOutputs[stage] = v
 }
 
 func main() {
@@ -68,10 +85,25 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGUSR1)
 	defer stop()
+	var cancel context.CancelFunc
+	switch {
+	case strings.HasSuffix(s.Variant, "-caller-deadline"):
+		ctx, cancel = context.WithTimeout(ctx, s.milliseconds("short_ms"))
+	case s.Variant == "cancel-during-authorization" || s.Variant == "cancel-before-transmission":
+		ctx, cancel = context.WithCancel(ctx)
+	case s.Operation == "extraction" && s.Variant == "canceled":
+		ctx, cancel = context.WithCancel(ctx)
+		cancel()
+	}
+	if cancel != nil {
+		// Release the caller's resources only after the fixture has observed
+		// the library return and released the driver (or for explicit stimuli).
+		defer cancel()
+	}
 	a := answer{ID: s.ID}
 	switch s.Operation {
 	case "inference":
-		err = s.infer(ctx, &a)
+		err = s.infer(ctx, cancel, &a)
 	case "release":
 		err = s.release(ctx, &a)
 	case "acquisition":
@@ -86,10 +118,14 @@ func main() {
 		panic("unknown application operation")
 	}
 	a.Status = classify(err)
-	if err != nil {
-		a.Result = nil
-		a.Artifact = nil
-		a.Derivative = nil
+	a.CallerContext = classify(ctx.Err())
+	if ctx.Err() == nil {
+		a.CallerContext = "active"
+	}
+	if len(a.FailureOutputs) != 0 {
+		// The frozen oracle already requires a null result on failure. Make
+		// unexpected intermediate failure values visible to that check too.
+		a.Result = a.FailureOutputs
 	}
 	if err = json.NewEncoder(os.Stdout).Encode(a); err != nil {
 		panic(err)

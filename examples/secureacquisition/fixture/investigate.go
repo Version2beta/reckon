@@ -9,7 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"time"
+	"sync"
 
 	"github.com/Version2beta/reckon"
 	"github.com/Version2beta/reckon/web"
@@ -22,6 +22,52 @@ type proposal struct {
 type retained struct {
 	operation string
 	artifact  *web.Artifact
+}
+
+// The application earmarks its known per-call upper bound before permitting a
+// dependent effect. Reckon's Budget still accounts for admitted wire attempts.
+type spendingRoom struct {
+	mu        sync.Mutex
+	remaining int64
+}
+
+func (r *spendingRoom) reserve(cost int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if cost <= 0 || cost > r.remaining {
+		return false
+	}
+	r.remaining -= cost
+	return true
+}
+
+func (s scenario) contest(ctx context.Context, a *answer, room *spendingRoom, budget *reckon.Budget, cost int64) error {
+	refused := false
+	model, err := s.model("provider", func(_ context.Context, d reckon.Disclosure) (reckon.DisclosureDecision, error) {
+		if !s.eligible(d, "provider", "selected") {
+			return reckon.DisclosureDecision{Admission: reckon.AdmissionDenied}, nil
+		}
+		refused = !room.reserve(cost)
+		admission, decision := reckon.AdmissionAllowed, "allow"
+		if refused {
+			admission, decision = reckon.AdmissionDenied, "deny"
+		}
+		err := s.record("approval", fields{"decision": decision, "endpoint": d.Route.Endpoint, "sha256": sha(d.Body),
+			"actor": "competing_operation", "wire_reserved": budget.Reserved()})
+		return reckon.DisclosureDecision{Admission: admission}, err
+	}, nil, int64(s.Limits["request_json"]))
+	if err != nil {
+		return err
+	}
+	v, err := reckon.Generate[claim](ctx, model, s.request("selected"), reckon.Options{Budget: budget})
+	a.failure("competing_generation", v.Value, err)
+	if refused && errors.Is(err, reckon.ErrDisclosure) {
+		return reckon.ErrBudget
+	}
+	if err == nil {
+		return errors.New("competing operation consumed held capacity")
+	}
+	return err
 }
 
 // The application implements the flow, not Reckon. It owns request slots,
@@ -41,13 +87,20 @@ func (s scenario) investigate(ctx context.Context, a *answer) error {
 	}
 	slots--
 	var budget *reckon.Budget
+	var room *spendingRoom
+	cost := int64(s.Limits["reservation"])
 	if s.Variant == "operation-overlap-budget" {
-		budget, err = reckon.NewBudget(int64(s.Limits["budget"]), func(context.Context, reckon.Request) (int64, error) { return int64(s.Limits["reservation"]), nil })
+		room = &spendingRoom{remaining: int64(s.Limits["budget"])}
+		if !room.reserve(cost) {
+			return reckon.ErrBudget
+		}
+		budget, err = reckon.NewBudget(int64(s.Limits["budget"]), func(context.Context, reckon.Request) (int64, error) { return cost, nil })
 		if err != nil {
 			return err
 		}
 	}
 	p, err := reckon.Generate[proposal](ctx, m, first, reckon.Options{Budget: budget})
+	a.failure("tool_proposal", p.Value, err)
 	if err != nil {
 		return err
 	}
@@ -82,34 +135,64 @@ func (s scenario) investigate(ctx context.Context, a *answer) error {
 		return run(ctx, argument)
 	}
 	var capacityRefused bool
-	var controlErr error
-	q, ev := reckon.CallTool(ctx, []reckon.Tool{t}, func(_ context.Context, call reckon.ToolCall) bool {
+	var controlErr, competing error
+	q, ev := reckon.CallTool(ctx, []reckon.Tool{t}, func(ctx context.Context, call reckon.ToolCall) bool {
 		var args struct{ URL string }
 		allow := json.Unmarshal(call.Arguments, &args) == nil && args.URL == s.URLs["web"] && s.Variant != "denied-execution"
 		if !allow {
 			controlErr = s.record("tool-policy", fields{"decision": "deny"})
 			return false
 		}
+		reason := ""
 		if slots == 0 {
+			reason = "request"
+		} else if room != nil && !room.reserve(cost) {
+			reason = "spend"
+		}
+		if reason != "" {
 			capacityRefused = true
-			controlErr = s.record("capacity", fields{"decision": "deny"})
+			controlErr = s.record("capacity", fields{"decision": "deny", "reason": reason})
 			return false
 		}
-		slots-- // An authorized dependent tool consumes the next request's capacity.
-		controlErr = s.record("capacity", fields{"decision": "allow"})
+		slots-- // Reserve the next request and applicable spending before the effect.
+		reservation := fields{"decision": "allow"}
+		if room != nil {
+			reservation["earmarked_spend"] = cost
+			reservation["wire_reserved"] = budget.Reserved()
+		}
+		controlErr = s.record("capacity", reservation)
 		if controlErr != nil {
 			return false
+		}
+		if room != nil {
+			// A distinct operation seeks shared capacity now, while the
+			// investigation holds its reservation but has not used its tool.
+			competing = s.contest(ctx, a, room, budget, cost)
+			if !errors.Is(competing, reckon.ErrBudget) {
+				controlErr = competing
+				return false
+			}
 		}
 		controlErr = s.record("tool-policy", fields{"decision": "allow"})
 		return controlErr == nil
 	}, reckon.ToolCall{ID: rand.Text(), Name: p.Value.Tool, Arguments: p.Value.Arguments}, false)
+	if q.Status != reckon.ToolOK || ev.Err != nil {
+		reported := ev.Err
+		if reported == nil {
+			reported = errors.New("tool returned a non-success status without error evidence")
+		}
+		a.failure("tool_output", q.Output, reported)
+		if ev.Err == nil {
+			ev.Err = reported
+		}
+	}
 	if controlErr != nil {
 		return controlErr
 	}
 	if capacityRefused {
 		return reckon.ErrLimit
 	}
-	if q.Status != reckon.ToolOK {
+	if q.Status != reckon.ToolOK || ev.Err != nil {
 		if s.Variant == "operation-http-exhaustion" {
 			a.Receipt = fields{"http_attempts": acquisition.HTTPAttempts}
 		}
@@ -157,56 +240,20 @@ func (s scenario) investigate(ctx context.Context, a *answer) error {
 	if e != nil {
 		return e
 	}
-	if budget == nil {
-		v, err := reckon.Generate[claim](ctx, follow, next, reckon.Options{})
-		a.Receipt = s.describe(v.Evidence)
-		if err != nil {
-			return err
-		}
-		a.Result = v.Value
-		return nil
-	}
-	// Start a distinct call while the investigation still holds its next
-	// request seat. Its policy gives the held operation priority, but both
-	// calls submit to the same real spending ceiling at dispatch.
-	overlap, stop := context.WithCancel(ctx)
-	defer stop()
-	ready, done := make(chan struct{}), make(chan error, 1)
-	authorizePeer := s.authorization("provider", "selected", false, nil)
-	peer, err := s.model("provider", func(ctx context.Context, d reckon.Disclosure) (reckon.DisclosureDecision, error) {
-		decision, err := authorizePeer(ctx, d)
-		close(ready)
-		if err != nil || decision.Admission != reckon.AdmissionAllowed {
-			return decision, err
-		}
-		timer := time.NewTicker(time.Millisecond)
-		defer timer.Stop()
-		for budget.Reserved() < int64(s.Limits["budget"]) {
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				return reckon.DisclosureDecision{}, ctx.Err()
-			}
-		}
-		return decision, nil
-	}, nil, int64(s.Limits["request_json"]))
-	if err != nil {
-		return err
-	}
-	go func() {
-		_, err := reckon.Generate[claim](overlap, peer, s.request("selected"), reckon.Options{Budget: budget})
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		return err
-	case <-ready:
-	}
 	v, err := reckon.Generate[claim](ctx, follow, next, reckon.Options{Budget: budget})
-	if err != nil {
-		stop()
+	a.failure("investigation_generation", v.Value, err)
+	a.Receipt = s.describe(v.Evidence)
+	if budget == nil {
+		if err == nil {
+			a.Result = v.Value
+		}
+		return err
 	}
-	competing := <-done
+	if err == nil {
+		// A successful held operation is not a value returned with the
+		// separate competitor's error. Keep it as a separate observation.
+		a.Receipt["held_operation_result"] = v.Value
+	}
 	var reservations []int64
 	var sum int64
 	for _, entry := range append(p.Evidence.Attempts, v.Evidence.Attempts...) {
@@ -215,7 +262,7 @@ func (s scenario) investigate(ctx context.Context, a *answer) error {
 			reservations = append(reservations, sum)
 		}
 	}
-	a.Receipt = fields{"reserved": budget.Reserved(), "reservations": reservations}
+	a.Receipt["reserved"], a.Receipt["reservations"] = budget.Reserved(), reservations
 	if err != nil {
 		return err
 	}

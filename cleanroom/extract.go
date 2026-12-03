@@ -47,11 +47,11 @@ func Extract(ctx context.Context, id, format string, input []byte, limits Extrac
 		return Derivative{}, ErrInput
 	}
 	text := string(input)
-	method, coverage := "utf8-text", "Complete UTF-8 input"
+	method, version, coverage := "utf8-text", "1", "Complete UTF-8 input"
 	switch kind {
 	case "text/plain":
 	case "text/html":
-		method, coverage = "static-html-text", "Lexical text; excludes script, style and template; not rendered visibility"
+		method, version, coverage = "static-html-text", "2", "Lexical text; excludes script, style, template, title and textarea; not rendered visibility"
 		text, err = staticText(ctx, text, limits)
 		if err != nil {
 			return Derivative{}, err
@@ -66,7 +66,7 @@ func Extract(ctx context.Context, id, format string, input []byte, limits Extrac
 		return Derivative{}, ErrLimit
 	}
 	sum := sha256.Sum256(input)
-	return Derivative{Text: text, SourceID: id, SourceDigest: hex.EncodeToString(sum[:]), Method: method, Version: "1", Coverage: coverage, Range: TextRange{0, len(text)}}, nil
+	return Derivative{Text: text, SourceID: id, SourceDigest: hex.EncodeToString(sum[:]), Method: method, Version: version, Coverage: coverage, Range: TextRange{0, len(text)}}, nil
 }
 
 func staticText(ctx context.Context, input string, l ExtractLimits) (string, error) {
@@ -82,8 +82,9 @@ func staticText(ctx context.Context, input string, l ExtractLimits) (string, err
 			return "", ErrLimit
 		}
 		if raw != "" {
-			// Raw elements have no nested ordinary markup. A double-escape script
-			// comment is outside this projection's accepted lexical subset.
+			// Suppressed text contexts recognize only their own closing tag.
+			// In particular a template delimiter inside title or textarea is
+			// text, not a change in the surrounding template state.
 			i := strings.IndexByte(input, '<')
 			if i < 0 {
 				return "", ErrInput
@@ -158,9 +159,15 @@ func staticText(ctx context.Context, input string, l ExtractLimits) (string, err
 			} else {
 				templates++
 			}
-		case "script", "style":
+		case "script", "style", "title", "textarea":
 			if !closing {
 				raw = name
+			}
+		case "plaintext", "xmp", "iframe", "noembed", "noframes", "noscript":
+			// Don't interpret markup inside unmodeled text contexts. Some
+			// depend on browser state or do not have a normal closing tag.
+			if !closing {
+				return "", ErrInput
 			}
 		}
 	}

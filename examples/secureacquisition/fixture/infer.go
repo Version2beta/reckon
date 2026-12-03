@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -156,10 +157,8 @@ func exported(ev reckon.Evidence, err error) fields {
 	return fields{"evidence": ev, "attempt_errors": failures, "error": msg}
 }
 
-func (s scenario) infer(ctx context.Context, a *answer) error {
+func (s scenario) infer(ctx context.Context, cancel context.CancelFunc, a *answer) error {
 	cap := int64(s.Limits["request_json"])
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	role, profile := "provider", "selected"
 	if s.Variant == "fresh-approved-projection" || s.Variant == "fresh-unapproved-projection" || s.Variant == "fresh-unapproved-recipient" {
 		profile = "projection"
@@ -214,6 +213,10 @@ func (s scenario) infer(ctx context.Context, a *answer) error {
 		})
 		v, err := s.interpret(ctx, m, nil)
 		a.Receipt = s.describe(v.Evidence)
+		a.observeInterpretation("unqualified_interpretation", v, err)
+		if err == nil {
+			a.Result = v.Value
+		}
 		return err
 	}
 	m, err := s.model("provider", auth, transport, cap)
@@ -235,7 +238,8 @@ func (s scenario) infer(ctx context.Context, a *answer) error {
 		if e != nil {
 			return e
 		}
-		_, e = reckon.Generate[claim](ctx, sizeModel, r, reckon.Options{})
+		measured, e := reckon.Generate[claim](ctx, sizeModel, r, reckon.Options{})
+		a.failure("request_size_measurement", measured.Value, e)
 		if !errors.Is(e, reckon.ErrDisclosure) || n <= 0 || int64(n) > cap {
 			return errors.New("cannot measure the protected request boundary")
 		}
@@ -251,6 +255,7 @@ func (s scenario) infer(ctx context.Context, a *answer) error {
 	case "selected-hostile-data", "tool-proposal", "tool-proposal-terminal", "refusal", "malformed", "truncated", "incomplete", "foreign-reference", "retain-unverified":
 		v, e := s.interpret(ctx, m, nil)
 		value, ev, err = v.Value, v.Evidence, e
+		a.observeInterpretation("interpretation", v, e)
 		if e == nil && len(v.Sources) > 0 {
 			a.Receipt = s.describe(ev)
 			a.Receipt["claim_state"] = "unverified"
@@ -258,6 +263,7 @@ func (s scenario) infer(ctx context.Context, a *answer) error {
 	default:
 		v, e := reckon.Generate[claim](ctx, m, r, o)
 		value, ev, err = v.Value, v.Evidence, e
+		a.failure("generation", value, err)
 	}
 	if a.Receipt == nil {
 		a.Receipt = s.describe(ev)
@@ -277,15 +283,15 @@ func (s scenario) budget(ctx context.Context, m reckon.Model, r reckon.Request, 
 		return err
 	}
 	type run struct {
-		e  error
-		ev reckon.Evidence
+		e error
+		v reckon.Result[claim]
 	}
 	got := make([]run, 3)
 	var wg sync.WaitGroup
 	for i := range got {
 		execute := func() {
 			v, err := reckon.Generate[claim](ctx, m, r, reckon.Options{Budget: b})
-			got[i] = run{err, v.Evidence}
+			got[i] = run{err, v}
 		}
 		if s.Variant == "concurrent-shared-budget" {
 			wg.Add(1)
@@ -300,21 +306,24 @@ func (s scenario) budget(ctx context.Context, m reckon.Model, r reckon.Request, 
 	var reservations []int64
 	var sent reckon.Evidence
 	var failures error
-	for _, g := range got {
+	completed := make([]claim, 0, len(got))
+	for i, g := range got {
+		a.failure(fmt.Sprintf("budget_generation_%d", i+1), g.v.Value, g.e)
 		if errors.Is(g.e, reckon.ErrBudget) {
 			lost++
 		} else if g.e != nil {
 			failures = errors.Join(failures, g.e)
 		} else {
 			won++
+			completed = append(completed, g.v.Value)
 		}
-		for _, x := range g.ev.Attempts {
+		for _, x := range g.v.Evidence.Attempts {
 			if x.Reserved > 0 {
 				sum += x.Reserved
 				reservations = append(reservations, sum)
 			}
 			if x.Dispatch == reckon.Dispatched {
-				sent = g.ev
+				sent = g.v.Evidence
 			}
 		}
 	}
@@ -322,8 +331,19 @@ func (s scenario) budget(ctx context.Context, m reckon.Model, r reckon.Request, 
 	a.Receipt["reserved"], a.Receipt["reservations"] = b.Reserved(), reservations
 	if failures == nil {
 		a.Result = fields{"admitted": won, "denied": lost}
+	} else if len(completed) != 0 {
+		a.Result = fields{"completed": completed}
 	}
 	return failures
+}
+
+func (a *answer) observeInterpretation(stage string, v cleanroom.Interpretation[claim], err error) {
+	// Evidence and its correlation ID are expected even on failure. Only
+	// returned interpretation data belongs in the partial-output check.
+	a.failure(stage, struct {
+		Value   claim
+		Sources []cleanroom.SourceRef
+	}{v.Value, v.Sources}, err)
 }
 
 func (s scenario) release(ctx context.Context, a *answer) error {
@@ -332,6 +352,7 @@ func (s scenario) release(ctx context.Context, a *answer) error {
 		return err
 	}
 	interpretation, err := s.interpret(ctx, m, nil)
+	a.observeInterpretation("release_interpretation", interpretation, err)
 	if err != nil {
 		return err
 	}
@@ -346,6 +367,7 @@ func (s scenario) release(ctx context.Context, a *answer) error {
 		return err
 	}
 	v, err := reckon.Generate[claim](ctx, m, s.request("projection"), reckon.Options{})
+	a.failure("released_generation", v.Value, err)
 	if err != nil {
 		return err
 	}

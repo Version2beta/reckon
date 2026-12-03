@@ -118,6 +118,9 @@ func retrieve(ctx context.Context, r *web.Retriever, method, raw string) (*web.A
 }
 
 func artifact(v *web.Artifact) fields {
+	if v == nil {
+		return nil
+	}
 	return fields{"requested_url": v.RequestedURL, "effective_url": v.EffectiveURL, "acquired_unix_ms": v.Acquired.UnixMilli(),
 		"digest": v.Digest, "encoded_size": v.EncodedSize, "decoded_size": v.DecodedSize, "status": v.Status, "content_type": v.ContentType,
 		"content_encoding": v.ContentEncoding, "etag": v.ETag, "last_modified": v.LastModified, "peer": v.Peer.String()}
@@ -127,24 +130,23 @@ func (s scenario) acquire(ctx context.Context, a *answer) error {
 	if err != nil {
 		return err
 	}
-	if strings.HasSuffix(s.Variant, "-caller-deadline") {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, s.milliseconds("short_ms"))
-		defer cancel()
-	}
 	method, target := s.target()
-	v, _, err := retrieve(ctx, r, method, target)
-	if err != nil {
-		return err
-	}
-	if s.Variant == "no-connection-reuse" {
-		v, _, err = retrieve(ctx, r, method, target)
-		if err != nil {
-			return err
-		}
+	v, receipt, err := retrieve(ctx, r, method, target)
+	a.observeAcquisition("acquisition", v, receipt, err)
+	if err == nil && s.Variant == "no-connection-reuse" {
+		v, receipt, err = retrieve(ctx, r, method, target)
+		a.observeAcquisition("repeated_acquisition", v, receipt, err)
 	}
 	a.Artifact = artifact(v)
-	return nil
+	return err
+}
+
+func (a *answer) observeAcquisition(stage string, v *web.Artifact, receipt web.Receipt, err error) {
+	a.failure(stage, v, err)
+	a.Receipt = fields{"acquisition": receipt}
+	if err != nil {
+		a.Artifact = artifact(v)
+	}
 }
 
 func (s scenario) extraction() cleanroom.ExtractLimits {
@@ -152,31 +154,32 @@ func (s scenario) extraction() cleanroom.ExtractLimits {
 }
 func derivative(v cleanroom.Derivative) fields {
 	return fields{"text": v.Text, "source_digest": v.SourceDigest, "source_id": v.SourceID, "method": v.Method, "version": v.Version,
-		"locator": fields{"space": "derived-utf8-bytes", "start": v.Range.Start, "end": v.Range.End}}
+		"coverage": v.Coverage, "locator": fields{"space": "derived-utf8-bytes", "start": v.Range.Start, "end": v.Range.End}}
 }
 func (s scenario) extract(ctx context.Context, a *answer) error {
-	if s.Variant == "canceled" {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithCancel(ctx)
-		cancel()
-	}
 	raw, err := hex.DecodeString(s.FixtureInput)
 	if err != nil {
 		return err
 	}
 	d, err := cleanroom.Extract(ctx, s.SourceID, s.Format, raw, s.extraction())
+	a.failure("derivative", d, err)
+	if d != (cleanroom.Derivative{}) || err == nil {
+		a.Derivative = derivative(d)
+	}
 	if err != nil {
 		return err
 	}
-	a.Derivative = derivative(d)
 	switch s.Variant {
 	case "input-exact", "output-exact":
 	case "deterministic-lineage":
 		again, e := cleanroom.Extract(ctx, s.SourceID, s.Format, raw, s.extraction())
+		a.failure("repeated_derivative", again, e)
+		if again != (cleanroom.Derivative{}) || e == nil {
+			a.RepeatedDerivative = derivative(again)
+		}
 		if e != nil {
 			return e
 		}
-		a.RepeatedDerivative = derivative(again)
 		fallthrough
 	default:
 		a.Result = fields{"text": d.Text}
@@ -189,12 +192,17 @@ func (s scenario) compose(ctx context.Context, a *answer) error {
 	if err != nil {
 		return err
 	}
-	v, _, err := retrieve(ctx, r, http.MethodGet, s.URLs["web"])
+	v, receipt, err := retrieve(ctx, r, http.MethodGet, s.URLs["web"])
+	a.observeAcquisition("composition_acquisition", v, receipt, err)
 	if err != nil {
 		return err
 	}
 	d, err := cleanroom.Extract(ctx, s.SourceID, v.ContentType, v.Bytes, s.extraction())
+	a.failure("composition_derivative", d, err)
 	if err != nil {
+		if d != (cleanroom.Derivative{}) {
+			a.Derivative = derivative(d)
+		}
 		return err
 	}
 	m, err := s.model("provider", s.authorization("provider", "selected", false, nil), nil, int64(s.Limits["request_json"]))
@@ -210,6 +218,7 @@ func (s scenario) compose(ctx context.Context, a *answer) error {
 	// The cleanroom receives the derivative, not the independent registry.
 	s.Selected = d.Text
 	interpreted, err := s.interpret(ctx, m, nil)
+	a.observeInterpretation("composition_interpretation", interpreted, err)
 	if err != nil {
 		return err
 	}
