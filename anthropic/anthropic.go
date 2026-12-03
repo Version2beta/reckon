@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Version2beta/reckon"
+	"github.com/Version2beta/reckon/internal/protect"
 	"github.com/Version2beta/reckon/internal/wire"
 )
 
@@ -27,23 +28,47 @@ type Client struct {
 	thinking             int
 }
 
-func New(c Config) (*Client, error) {
+const endpoint = "https://api.anthropic.com/v1/messages"
+
+func validate(c Config) error {
 	if strings.TrimSpace(c.Model) != c.Model || c.Model == "" || c.ThinkingBudget < 0 {
-		return nil, errors.New("choose an Anthropic model and valid thinking budget")
+		return errors.New("choose an Anthropic model and valid thinking budget")
 	}
 	if c.ThinkingBudget > 0 {
 		if c.ReasoningEffort != "" {
-			return nil, errors.New("choose a manual thinking budget or adaptive reasoning effort, not both")
+			return errors.New("choose a manual thinking budget or adaptive reasoning effort, not both")
 		}
 		if c.ThinkingBudget < 1024 {
-			return nil, errors.New("Anthropic thinking budget must be at least 1024")
+			return errors.New("Anthropic thinking budget must be at least 1024")
 		}
 	}
-	tr, err := wire.New("https://api.anthropic.com/v1/messages", c.APIKey, true, c.Transport)
+	return nil
+}
+
+func New(c Config) (*Client, error) {
+	if err := validate(c); err != nil {
+		return nil, err
+	}
+	tr, err := wire.New(endpoint, c.APIKey, true, c.Transport)
 	if err != nil {
 		return nil, err
 	}
 	return &Client{http: tr, model: c.Model, route: "anthropic:" + rand.Text(), thinking: c.ThinkingBudget, effort: c.ReasoningEffort}, nil
+}
+
+// NewProtected binds the direct Messages route to exact-payload admission.
+// A non-nil fixture is for offline tests with explicitly scoped credentials.
+func NewProtected(c Config, o reckon.ProtectedOptions, fixture *reckon.ProviderFixture) (*reckon.ProtectedModel, error) {
+	if c.Transport != nil || validate(c) != nil {
+		return nil, reckon.ErrProtection
+	}
+	tr, destination, err := wire.NewProtected(endpoint, c.APIKey, true, fixture)
+	if err != nil {
+		return nil, err
+	}
+	m := &Client{http: tr, model: c.Model, effort: c.ReasoningEffort, thinking: c.ThinkingBudget}
+	return reckon.BindProtected(protect.AdapterKey(), m, reckon.ProviderRoute{Provider: "anthropic", Endpoint: destination,
+		Model: c.Model, Reasoning: c.ReasoningEffort, ThinkingBudget: c.ThinkingBudget, Account: o.Account, Fixture: fixture != nil}, o)
 }
 
 type usageCounts struct {
@@ -145,7 +170,7 @@ func (c *Client) Invoke(ctx context.Context, r reckon.Request, emit reckon.Emit)
 	defer b.Close()
 	var e envelope
 	if emit == nil {
-		err = wire.ReadJSON(b, &e)
+		err = wire.ReadJSON(ctx, b, &e)
 	} else {
 		out.Text, err = readStream(ctx, b, &e, emit)
 	}
@@ -197,7 +222,7 @@ func (c *Client) finish(out reckon.Response, e envelope, messages []json.RawMess
 	default:
 		return out, wire.ErrProtocol
 	}
-	if out.State == reckon.NeedsTools || out.State == reckon.Complete {
+	if !c.http.Protected() && (out.State == reckon.NeedsTools || out.State == reckon.Complete) {
 		assistant := wire.Raw(map[string]any{"role": "assistant", "content": e.Content})
 		out.Continuation = wire.Continue(c.route, messages, []json.RawMessage{assistant}, out.Calls)
 	}

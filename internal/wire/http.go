@@ -5,18 +5,23 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Version2beta/reckon"
 	"github.com/Version2beta/reckon/internal/jsonvalue"
+	"github.com/Version2beta/reckon/internal/protect"
 )
 
 const Limit = 8 << 20
@@ -28,6 +33,7 @@ type Client struct {
 	url       string
 	key       string
 	anthropic bool
+	protected bool
 }
 
 func New(url, key string, anthropic bool, tr http.RoundTripper) (*Client, error) {
@@ -40,7 +46,47 @@ func New(url, key string, anthropic bool, tr http.RoundTripper) (*Client, error)
 	return &Client{http: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, url: url, key: key, anthropic: anthropic}, nil
 }
 
+// NewProtected fixes the transport, recipient and credentials before any
+// payload callback can run. There is no custom RoundTripper or proxy path.
+func NewProtected(endpoint, key string, anthropic bool, fixture *reckon.ProviderFixture) (*Client, string, error) {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if fixture != nil {
+		u, err := url.Parse(fixture.Endpoint)
+		want, _ := url.Parse(endpoint)
+		if err != nil || u.Scheme != "https" || !strings.HasSuffix(u.Hostname(), ".test") || u.User != nil ||
+			u.EscapedPath() != want.Path || u.RawQuery != "" || u.ForceQuery || strings.Contains(fixture.Endpoint, "#") {
+			return nil, "", reckon.ErrProtection
+		}
+		cfg.RootCAs = x509.NewCertPool()
+		if !cfg.RootCAs.AppendCertsFromPEM(fixture.TrustPEM) {
+			return nil, "", reckon.ErrProtection
+		}
+		endpoint = u.String()
+	}
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	c, err := New(endpoint, key, anthropic, &http.Transport{DisableKeepAlives: true, DisableCompression: true,
+		TLSClientConfig: cfg, Protocols: protocols, MaxResponseHeaderBytes: 1 << 20})
+	if err != nil {
+		return nil, "", err
+	}
+	c.protected = true
+	return c, endpoint, nil
+}
+
+func (c *Client) Protected() bool { return c.protected }
+
+// The protected transport inherits cancellation, not caller-supplied trace
+// hooks (which could otherwise observe the credential headers).
+type transportContext struct{ context.Context }
+
+func (transportContext) Value(any) any { return nil }
+
 func (c *Client) Post(ctx context.Context, body any, stream bool) (io.ReadCloser, string, error) {
+	op := protect.From(ctx)
+	if c.protected != (op != nil) || c.protected && stream {
+		return nil, "", reckon.ErrProtection
+	}
 	b, err := json.Marshal(body)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: invalid request encoding", reckon.ErrNotSent)
@@ -57,11 +103,28 @@ func (c *Client) Post(ctx context.Context, body any, stream bool) (io.ReadCloser
 	if stream {
 		req.Header.Set("Accept", "text/event-stream")
 	}
+	if op != nil {
+		req.Header.Set("Accept-Encoding", "identity")
+		if err := op.Admit(b); err != nil {
+			return nil, "", err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+	}
 	if c.anthropic {
 		req.Header.Set("x-api-key", c.key)
 		req.Header.Set("anthropic-version", "2023-06-01")
 	} else {
 		req.Header.Set("Authorization", "Bearer "+c.key)
+	}
+	if op != nil {
+		// This is local transmission evidence; only a received header is
+		// acknowledgement, and neither observation establishes execution.
+		req = req.WithContext(httptrace.WithClientTrace(transportContext{ctx}, &httptrace.ClientTrace{
+			WroteRequest: func(info httptrace.WroteRequestInfo) { op.Written.Store(info.Err == nil) },
+		}))
+		op.Started = true
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
@@ -70,6 +133,9 @@ func (c *Client) Post(ctx context.Context, body any, stream bool) (io.ReadCloser
 		}
 		return nil, "", errors.New("provider transport failed; delivery and usage may be unknown")
 	}
+	if op != nil {
+		op.Acknowledged = true
+	}
 	id := res.Header.Get("Request-Id")
 	if !c.anthropic {
 		id = res.Header.Get("X-Request-Id")
@@ -77,6 +143,17 @@ func (c *Client) Post(ctx context.Context, body any, stream bool) (io.ReadCloser
 	if res.StatusCode != http.StatusOK {
 		res.Body.Close()
 		return nil, id, &reckon.HTTPError{Status: res.StatusCode}
+	}
+	if op != nil {
+		enc := res.Header.Values("Content-Encoding")
+		if len(enc) > 1 || len(enc) == 1 && !strings.EqualFold(strings.TrimSpace(enc[0]), "identity") {
+			res.Body.Close()
+			return nil, id, ErrProtocol
+		}
+		if res.ContentLength > op.ResponseBytes {
+			res.Body.Close()
+			return nil, id, reckon.ErrWireLimit
+		}
 	}
 	if stream {
 		media, _, e := mime.ParseMediaType(res.Header.Get("Content-Type"))
@@ -101,9 +178,17 @@ func Usage(u reckon.Usage) *reckon.Usage {
 	return &u
 }
 
-func ReadJSON(body io.Reader, dst any) error {
-	b, e := io.ReadAll(io.LimitReader(body, Limit+1))
-	if e != nil || len(b) > Limit || Unmarshal(b, dst) != nil {
+func ReadJSON(ctx context.Context, body io.Reader, dst any) error {
+	limit := int64(Limit)
+	op := protect.From(ctx)
+	if op != nil {
+		limit = op.ResponseBytes
+	}
+	b, e := io.ReadAll(io.LimitReader(body, limit+1))
+	if int64(len(b)) > limit && op != nil {
+		return reckon.ErrWireLimit
+	}
+	if e != nil || int64(len(b)) > limit || Unmarshal(b, dst) != nil {
 		return ErrProtocol
 	}
 	return nil

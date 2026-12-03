@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Version2beta/reckon"
+	"github.com/Version2beta/reckon/internal/protect"
 	"github.com/Version2beta/reckon/internal/wire"
 )
 
@@ -25,15 +26,32 @@ type Client struct {
 	model, effort, route string
 }
 
+const endpoint = "https://api.openai.com/v1/responses"
+
 func New(c Config) (*Client, error) {
 	if strings.TrimSpace(c.Model) != c.Model || c.Model == "" {
 		return nil, errors.New("choose an OpenAI model")
 	}
-	tr, e := wire.New("https://api.openai.com/v1/responses", c.APIKey, false, c.Transport)
+	tr, e := wire.New(endpoint, c.APIKey, false, c.Transport)
 	if e != nil {
 		return nil, e
 	}
 	return &Client{http: tr, model: c.Model, effort: c.ReasoningEffort, route: "openai:" + rand.Text()}, nil
+}
+
+// NewProtected binds the direct Responses route to exact-payload admission.
+// A non-nil fixture is for offline tests with explicitly scoped credentials.
+func NewProtected(c Config, o reckon.ProtectedOptions, fixture *reckon.ProviderFixture) (*reckon.ProtectedModel, error) {
+	if c.Transport != nil || strings.TrimSpace(c.Model) != c.Model || c.Model == "" {
+		return nil, reckon.ErrProtection
+	}
+	tr, destination, err := wire.NewProtected(endpoint, c.APIKey, false, fixture)
+	if err != nil {
+		return nil, err
+	}
+	m := &Client{http: tr, model: c.Model, effort: c.ReasoningEffort}
+	return reckon.BindProtected(protect.AdapterKey(), m, reckon.ProviderRoute{Provider: "openai", Endpoint: destination,
+		Model: c.Model, Reasoning: c.ReasoningEffort, Account: o.Account, Fixture: fixture != nil}, o)
 }
 
 type envelope struct {
@@ -84,8 +102,10 @@ func (c *Client) Invoke(ctx context.Context, r reckon.Request, emit reckon.Emit)
 	if c.effort != "" {
 		body["reasoning"] = map[string]string{"effort": c.effort}
 	}
-	// Encrypted reasoning makes replay possible without provider-side storage.
-	body["include"] = []string{"reasoning.encrypted_content"}
+	// Encrypted reasoning is requested only on the legacy replay-capable path.
+	if !c.http.Protected() {
+		body["include"] = []string{"reasoning.encrypted_content"}
+	}
 	if len(r.Schema) > 0 {
 		body["text"] = map[string]any{"format": map[string]any{"type": "json_schema", "name": "result", "schema": r.Schema, "strict": true}}
 	}
@@ -104,7 +124,7 @@ func (c *Client) Invoke(ctx context.Context, r reckon.Request, emit reckon.Emit)
 	defer b.Close()
 	var e envelope
 	if emit == nil {
-		err = wire.ReadJSON(b, &e)
+		err = wire.ReadJSON(ctx, b, &e)
 	} else {
 		var partial strings.Builder
 		err = wire.SSE(ctx, b, func(data []byte) (bool, error) {
@@ -208,7 +228,7 @@ func (c *Client) finish(out reckon.Response, e envelope, input []json.RawMessage
 		}
 		out.State = reckon.Complete
 	}
-	if out.State == reckon.NeedsTools || out.State == reckon.Complete {
+	if !c.http.Protected() && (out.State == reckon.NeedsTools || out.State == reckon.Complete) {
 		out.Continuation = wire.Continue(c.route, input, e.Output, out.Calls)
 	}
 	return out, nil

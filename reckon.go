@@ -108,6 +108,7 @@ type Attempt struct {
 	Usage                       *Usage
 	Reserved                    int64  // nanoUSD
 	Estimated                   *int64 // nanoUSD; not an invoice
+	Protected                   *ProtectedAttempt
 	Err                         error
 }
 
@@ -224,6 +225,9 @@ func Execute(ctx context.Context, m Model, r Request, o Options) (Response, Evid
 }
 
 func attempt(ctx context.Context, m Model, r Request, o Options, ev *Evidence) (resp Response, err error) {
+	if p, ok := m.(*ProtectedModel); ok {
+		return p.attempt(ctx, r, o, ev)
+	}
 	a := Attempt{Start: time.Now(), Dispatch: NotDispatched, MaxOutputTokens: r.MaxOutputTokens}
 	defer func() {
 		a.Duration = time.Since(a.Start)
@@ -307,6 +311,12 @@ func attempt(ctx context.Context, m Model, r Request, o Options, ev *Evidence) (
 // the explicit schema and Go type. On error Value is always the zero value.
 func Generate[T any](ctx context.Context, m Model, r Request, o Options) (Result[T], error) {
 	var out Result[T]
+	protected := Qualified(m)
+	if protected {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, m.(*ProtectedModel).options.Timeout)
+		defer cancel()
+	}
 	s, err := compile(r.Schema)
 	if err != nil {
 		out.Evidence = Evidence{ID: rand.Text(), Err: err}
@@ -316,6 +326,15 @@ func Generate[T any](ctx context.Context, m Model, r Request, o Options) (Result
 	out.Evidence = ev
 	if err == nil {
 		out.Value, err = typed[T](s, resp)
+		if protected {
+			if err != nil {
+				err = ErrResponse
+			}
+			if e := ctx.Err(); e != nil {
+				var zero T
+				out.Value, err = zero, e
+			}
+		}
 	}
 	out.Evidence.Err = err
 	return out, err

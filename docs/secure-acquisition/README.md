@@ -1,6 +1,6 @@
 # Controlled information acquisition and inference
 
-**Proposed product increment — not implemented or approved for implementation.** The [Reckon README](../../README.md) and [Go API and verification](../usage.md) describe the existing library. This document proposes additional, opt-in capabilities; it does not change the behavior or approval status of existing APIs.
+**Product contract.** The [implementation usage and examples](../../examples/secureacquisition/README.md) describe the opt-in A–C paths. Acceptance uses the original contract and harness pinned at `2ca3764b0f1fcec21530ff22c97a064495aedd94`. Subscription-backed authentication (D) is deferred; its qualification findings are retained. Existing APIs do not require any of these capabilities.
 
 Put a model on a flowchart, not a flowchart in a model.
 
@@ -42,7 +42,7 @@ Importing a package performs no I/O, registers no tools, and grants no authority
 
 ### Establish the actual boundary
 
-Today, `Request` represents logical inference input, while provider adapters construct the actual wire request. `CallTool` validates and authorizes arguments before running a handler, but does not authorize releasing its result to a model. `Investigate` automatically carries tool results and continuation into subsequent requests. `Options.Capture` is evidence capture, not a disclosure gate. A budget reservation is not permission to disclose information.
+`Request` represents logical inference input, while provider adapters construct the actual wire request. `CallTool` validates and authorizes arguments before running a handler, but does not authorize releasing its result to a model. `Investigate` automatically carries tool results and continuation into subsequent requests. `Options.Capture` is evidence capture, not a disclosure gate. A budget reservation is not permission to disclose information.
 
 An arbitrary `reckon.Model` cannot establish its own recipient, isolation, or wire-level enforcement merely by implementing `Invoke`. The existing model interface remains available for ordinary inference and application-defined adapters.
 

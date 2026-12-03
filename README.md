@@ -115,11 +115,11 @@ Initial library acceptance must demonstrate:
 
 Use focused behavioral tests and native Go checks, including race tests where concurrency is involved. Live requests require separate authorization, supported credentials and agreed limits. If unavailable, report the live acceptance obligation as unverified rather than substituting offline evidence.
 
-## Proposed extension: controlled information acquisition and inference
+## Optional controlled information acquisition and inference
 
-The [controlled information acquisition and inference README](docs/secure-acquisition/README.md) proposes opt-in authorization of the exact encoded request before provider dispatch, fresh tool-free interpretation in `reckon/cleanroom`, and policy-bound public HTTP retrieval in `reckon/web`. It also proposes Go-controlled investigation that separately authorizes tool calls and what their results disclose, and evaluates whether a supported subscription route can meet the protected-dispatch contract.
+Use opt-in authorization of the exact encoded request before direct provider dispatch, fresh tool-free interpretation in `reckon/cleanroom`, and policy-bound public HTTP retrieval in `reckon/web`. A Go-controlled investigation can authorize a tool call separately from disclosing its result. Existing inference and tool APIs do not require protected configuration.
 
-These capabilities are not implemented. The proposal preserves ordinary inference and tool APIs and calls for one readme-loop invocation with independently owned acceptance established before feature implementation.
+See the [usage and offline examples](examples/secureacquisition/README.md) and the [controlled information acquisition contract](docs/secure-acquisition/README.md). Subscription-backed authentication is deferred. Offline fixture evidence does not qualify any live route.
 
 ## Development status
 
