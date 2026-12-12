@@ -15,7 +15,7 @@ func AdapterKey() *Key  { return key }
 func Valid(k *Key) bool { return k == key }
 
 type Operation struct {
-	Admit                 func([]byte) error
+	Admit                 func(context.Context, []byte) error
 	ResponseBytes         int64
 	Started, Acknowledged bool
 	Written               atomic.Bool

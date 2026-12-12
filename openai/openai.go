@@ -132,6 +132,9 @@ func (c *Client) Invoke(ctx context.Context, r reckon.Request, emit reckon.Emit)
 	if err := r.Validate(); err != nil {
 		return out, wire.NotSent(err.Error())
 	}
+	if r.MaxOutputTokens < 16 {
+		return out, wire.NotSent("OpenAI max_output_tokens must be at least 16")
+	}
 	input, err := wire.History(r, c.continuationRoute)
 	if err != nil {
 		return out, err

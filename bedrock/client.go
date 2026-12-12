@@ -191,6 +191,7 @@ type invocation struct {
 	sent      bool
 	stream    bool
 	requestID string
+	body      *streamBody
 }
 
 type transport struct {
@@ -240,7 +241,7 @@ func (t *transport) Do(req *http.Request) (*http.Response, error) {
 	}
 	// Marshal and sign once, admit the resulting body, then transmit those bytes.
 	if op != nil {
-		if err := op.Admit(body); err != nil {
+		if err := op.Admit(ctx, body); err != nil {
 			return nil, err
 		}
 	}
@@ -308,6 +309,10 @@ func (t *transport) Do(req *http.Request) (*http.Response, error) {
 		resp.Body = io.NopCloser(bytes.NewReader(payload))
 	} else {
 		resp.Body = &limitedBody{ReadCloser: resp.Body, left: limit}
+		if trace.stream && resp.StatusCode == http.StatusOK {
+			trace.body = &streamBody{ReadCloser: resp.Body}
+			resp.Body = trace.body
+		}
 	}
 	return resp, nil
 }

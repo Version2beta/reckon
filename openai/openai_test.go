@@ -155,6 +155,34 @@ func TestOpenAIStreamingRetainsOnlyObservedUsageAndRequiresTerminalIdentity(t *t
 	}
 }
 
+func TestResponsesOutputTokenMinimum(t *testing.T) {
+	sends := 0
+	m, err := openai.New(openai.Config{Model: "fixture", APIKey: "fixture", Transport: trip(func(r *http.Request) (*http.Response, error) {
+		sends++
+		var b struct {
+			Max int `json:"max_output_tokens"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.Max != 16 {
+			t.Fatalf("request below the minimum reached the transport: max=%d err=%v", b.Max, err)
+		}
+		return response(200, "application/json", strings.Replace(valid, `"priority"`, `"default"`, 1)), nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := request()
+	r.MaxOutputTokens = 15
+	v, err := reckon.Generate[count](context.Background(), m, r, reckon.Options{})
+	if !errors.Is(err, reckon.ErrNotSent) || sends != 0 || v.Evidence.Attempts[0].Dispatch != reckon.NotDispatched {
+		t.Fatalf("below-minimum request not refused locally: %v, sends=%d", err, sends)
+	}
+	r.MaxOutputTokens = 16
+	v, err = reckon.Generate[count](context.Background(), m, r, reckon.Options{})
+	if err != nil || v.Value.Count != 2 || sends != 1 {
+		t.Fatalf("minimum request not accepted: %v, sends=%d", err, sends)
+	}
+}
+
 func TestConfiguredTimeoutDoesNotExtendCallerDeadline(t *testing.T) {
 	m, e := openai.New(openai.Config{Model: "fixture", APIKey: "fixture", Timeout: time.Second, Transport: trip(func(r *http.Request) (*http.Response, error) { <-r.Context().Done(); return nil, r.Context().Err() })})
 	if e != nil {

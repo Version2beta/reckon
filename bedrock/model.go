@@ -69,7 +69,7 @@ func (c *Client) Invoke(ctx context.Context, r reckon.Request, emit reckon.Emit)
 		if e != nil {
 			return out, attemptError(ctx, trace, e)
 		}
-		return c.readStream(ctx, history, resp.GetStream(), emit)
+		return c.readStream(ctx, history, resp.GetStream(), trace.body, emit)
 	}
 	resp, e := c.sdk.Converse(ctx, input)
 	if e != nil {

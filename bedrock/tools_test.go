@@ -88,6 +88,7 @@ func TestStreamNeverExecutesToolFromProvisionalArguments(t *testing.T) {
 		frame(t, &b, "contentBlockStop", `{"contentBlockIndex":0}`)
 		if completed {
 			frame(t, &b, "messageStop", `{"stopReason":"tool_use"}`)
+			frame(t, &b, "metadata", `{"metrics":{"latencyMs":1}}`)
 		}
 		m, e := New(config(roundTrip(func(*http.Request) (*http.Response, error) {
 			return response(200, "application/vnd.amazon.eventstream", b.Bytes()), nil

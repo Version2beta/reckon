@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -219,12 +220,18 @@ func frame(t *testing.T, b *bytes.Buffer, kind, payload string) {
 
 func TestConverseStreamTerminalAndUnknownUsage(t *testing.T) {
 	for _, tc := range []struct {
-		name                    string
-		stop, metrics, breakCRC bool
-		want                    error
+		name               string
+		stop               bool
+		meta               string
+		hasUsage, breakCRC bool
+		want               error
 	}{
-		{"complete", true, true, false, nil}, {"missing usage", true, false, false, nil}, {"missing stop", false, false, false, reckon.ErrIncomplete},
-		{"corrupt frame", true, true, true, wire.ErrProtocol},
+		{"complete", true, streamMetadata, true, false, nil},
+		{"missing usage", true, `{"metrics":{"latencyMs":1}}`, false, false, nil},
+		{"missing metadata", true, "", false, false, reckon.ErrIncomplete},
+		{"missing stop", false, "", false, false, reckon.ErrIncomplete},
+		{"premature metadata", false, streamMetadata, true, false, reckon.ErrIncomplete},
+		{"corrupt frame", true, streamMetadata, false, true, wire.ErrProtocol},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var b bytes.Buffer
@@ -234,8 +241,8 @@ func TestConverseStreamTerminalAndUnknownUsage(t *testing.T) {
 			if tc.stop {
 				frame(t, &b, "messageStop", `{"stopReason":"end_turn"}`)
 			}
-			if tc.metrics {
-				frame(t, &b, "metadata", `{"usage":{"inputTokens":9,"outputTokens":3,"totalTokens":12},"metrics":{"latencyMs":1}}`)
+			if tc.meta != "" {
+				frame(t, &b, "metadata", tc.meta)
 			}
 			raw := b.Bytes()
 			if tc.breakCRC {
@@ -256,12 +263,72 @@ func TestConverseStreamTerminalAndUnknownUsage(t *testing.T) {
 				t.Fatalf("response=%+v deltas=%q err=%v", v.Value, text.String(), e)
 			}
 			usage := v.Evidence.Attempts[0].Usage
-			if tc.want == nil && v.Value.Count != 2 || tc.want != nil && v.Value != (answer{}) || (usage != nil) != (tc.metrics && !tc.breakCRC) {
+			if tc.want == nil && v.Value.Count != 2 || tc.want != nil && v.Value != (answer{}) || (usage != nil) != tc.hasUsage || usage != nil && usage.Final != (tc.want == nil) {
 				t.Fatalf("bad terminal evidence: value=%+v usage=%+v", v.Value, usage)
 			}
 		})
 	}
 }
+
+const streamMetadata = `{"usage":{"inputTokens":9,"outputTokens":3,"totalTokens":12},"metrics":{"latencyMs":1}}`
+
+func TestConverseStreamRejectsInterruptedTerminalFraming(t *testing.T) {
+	var message, metadata bytes.Buffer
+	frame(t, &message, "messageStart", `{"role":"assistant"}`)
+	frame(t, &message, "contentBlockDelta", `{"contentBlockIndex":0,"delta":{"text":"{\"count\":2}"}}`)
+	frame(t, &message, "contentBlockStop", `{"contentBlockIndex":0}`)
+	frame(t, &message, "messageStop", `{"stopReason":"end_turn"}`)
+	frame(t, &metadata, "metadata", streamMetadata)
+
+	check := func(t *testing.T, raw []byte, interruptedHTTP, wantUsage bool) {
+		t.Helper()
+		sends := 0
+		m, err := New(config(roundTrip(func(*http.Request) (*http.Response, error) {
+			sends++
+			res := response(200, "application/vnd.amazon.eventstream", raw)
+			if interruptedHTTP {
+				res.Body = io.NopCloser(io.MultiReader(res.Body, incompleteHTTPBody{}))
+			}
+			return res, nil
+		})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		budget, err := reckon.NewBudget(10, func(context.Context, reckon.Request) (int64, error) { return 10, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := reckon.Generate[answer](context.Background(), m, request(), reckon.Options{Budget: budget, Stream: func(string) error { return nil }})
+		a := v.Evidence.Attempts[0]
+		if !errors.Is(err, wire.ErrProtocol) || v.Value != (answer{}) || sends != 1 || budget.Reserved() != 10 || a.Reserved != 10 || a.State != reckon.Incomplete || !a.Delivery.Acknowledged {
+			t.Fatalf("interruption became usable or lost reservation: value=%+v sends=%d attempt=%+v err=%v", v.Value, sends, a, err)
+		}
+		if (a.Usage != nil) != wantUsage || wantUsage && (a.Usage.Final || a.Usage.Input == nil || *a.Usage.Input != 9 || a.Usage.Output == nil || *a.Usage.Output != 3) {
+			t.Fatalf("incorrect usage evidence: %+v", a.Usage)
+		}
+	}
+	t.Run("every partial metadata boundary", func(t *testing.T) {
+		for n := 1; n < metadata.Len(); n++ {
+			t.Run(strconv.Itoa(n), func(t *testing.T) {
+				check(t, append(bytes.Clone(message.Bytes()), metadata.Bytes()[:n]...), false, false)
+			})
+		}
+	})
+	terminal := append(bytes.Clone(message.Bytes()), metadata.Bytes()...)
+	t.Run("partial frame after terminal metadata", func(t *testing.T) {
+		check(t, append(bytes.Clone(terminal), metadata.Bytes()[:1]...), false, true)
+	})
+	t.Run("duplicate metadata after terminal", func(t *testing.T) {
+		check(t, append(bytes.Clone(terminal), metadata.Bytes()...), false, true)
+	})
+	t.Run("HTTP read failure at frame boundary", func(t *testing.T) {
+		check(t, terminal, true, true)
+	})
+}
+
+type incompleteHTTPBody struct{}
+
+func (incompleteHTTPBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 func TestProtectedBedrockAdmitsSignedBodyBeforeTransport(t *testing.T) {
 	// Replace the receiver inside this package's test only. The real SDK,

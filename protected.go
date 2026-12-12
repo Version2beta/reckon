@@ -148,7 +148,7 @@ func (p *ProtectedModel) attempt(ctx context.Context, r Request, o Options, ev *
 	budgetRequest := r
 	budgetRequest.Schema = append(json.RawMessage(nil), r.Schema...)
 	op := &protect.Operation{ResponseBytes: offset.ResponseBytes}
-	op.Admit = func(body []byte) error {
+	op.Admit = func(ctx context.Context, body []byte) error {
 		if int64(len(body)) > offset.RequestBytes {
 			return ErrWireLimit
 		}

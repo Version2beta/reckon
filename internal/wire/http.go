@@ -116,7 +116,7 @@ func (c *Client) PostObserved(ctx context.Context, body any, stream bool, delive
 	}
 	if op != nil {
 		req.Header.Set("Accept-Encoding", "identity")
-		if err := op.Admit(b); err != nil {
+		if err := op.Admit(ctx, b); err != nil {
 			return nil, "", err
 		}
 		if err := ctx.Err(); err != nil {
