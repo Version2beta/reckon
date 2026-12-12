@@ -13,9 +13,10 @@ import (
 // ProviderRoute describes the actual configured recipient, not the provider's
 // reported model identity. Account is an application-supplied non-secret label.
 type ProviderRoute struct {
-	Provider, Endpoint, Model, Reasoning, Account string
-	ThinkingBudget                                int
-	Fixture                                       bool
+	Provider, Endpoint, Model, Reasoning, Account                        string
+	Authentication, Region, Organization, Project, ServiceTier, Thinking string
+	ThinkingBudget                                                       int
+	Fixture                                                              bool
 }
 
 type Admission string
@@ -77,7 +78,7 @@ type ProtectedAttempt struct {
 }
 
 // ProtectedModel can only be qualified by the built-in provider adapters.
-// Construct one with openai.NewProtected or anthropic.NewProtected.
+// Construct one with a supported adapter's NewProtected constructor.
 type ProtectedModel struct {
 	route   ProviderRoute
 	model   Model
@@ -112,6 +113,7 @@ func (p *ProtectedModel) attempt(ctx context.Context, r Request, o Options, ev *
 	defer func() {
 		a.Duration = time.Since(start)
 		a.State, a.Usage, a.Model, a.RequestID = resp.State, resp.Usage, resp.Model, resp.RequestID
+		a.ReportedTier, a.Delivery = resp.ReportedTier, resp.Delivery
 		a.Err = err
 		if o.Estimate != nil && a.Usage != nil {
 			if n, ok := o.Estimate(*a.Usage); ok && n >= 0 {
@@ -195,6 +197,7 @@ func (p *ProtectedModel) attempt(ctx context.Context, r Request, o Options, ev *
 	resp.Calls, resp.Continuation = nil, nil
 	resp.Model = providerLabel(resp.Model)
 	resp.RequestID = providerLabel(resp.RequestID)
+	resp.ReportedTier = providerLabel(resp.ReportedTier)
 	switch {
 	case ctx.Err() != nil:
 		err = ctx.Err()

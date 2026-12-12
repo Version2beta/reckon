@@ -23,7 +23,9 @@ unstructured output or a fallback request.
 `anthropic.New` uses the Messages API with an explicit Claude Console API
 key. Anthropic requests need nonempty user context or tool results.
 Neither reads credential stores or environment variables. Choose the
-account, model and reasoning settings before making calls. For
+account, model and reasoning settings before making calls. See the [direct
+provider guide](provider-execution.md) for OpenAI organization/project and
+serving-tier selection, the Bedrock SigV4 adapter, and the offline comparison. For
 `gpt-6-luna`, set `openai.Config.ReasoningEffort` (for example, `"none"`;
 the older `"minimal"` is not supported). For `claude-haiku-5-5`, set
 `anthropic.Config.ReasoningEffort` (for example, `"low"`) to explicitly use

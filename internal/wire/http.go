@@ -16,6 +16,7 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -29,11 +30,12 @@ const Limit = 8 << 20
 var ErrProtocol = errors.New("invalid or unsupported provider response")
 
 type Client struct {
-	http      *http.Client
-	url       string
-	key       string
-	anthropic bool
-	protected bool
+	http                  *http.Client
+	url                   string
+	key                   string
+	anthropic             bool
+	protected             bool
+	organization, project string
 }
 
 func New(url, key string, anthropic bool, tr http.RoundTripper) (*Client, error) {
@@ -76,6 +78,11 @@ func NewProtected(endpoint, key string, anthropic bool, fixture *reckon.Provider
 
 func (c *Client) Protected() bool { return c.protected }
 
+// OpenAIAccount sets explicit routing headers before a client is published.
+func (c *Client) OpenAIAccount(organization, project string) {
+	c.organization, c.project = organization, project
+}
+
 // The protected transport inherits cancellation, not caller-supplied trace
 // hooks (which could otherwise observe the credential headers).
 type transportContext struct{ context.Context }
@@ -83,6 +90,10 @@ type transportContext struct{ context.Context }
 func (transportContext) Value(any) any { return nil }
 
 func (c *Client) Post(ctx context.Context, body any, stream bool) (io.ReadCloser, string, error) {
+	return c.PostObserved(ctx, body, stream, nil)
+}
+
+func (c *Client) PostObserved(ctx context.Context, body any, stream bool, delivery *reckon.Delivery) (io.ReadCloser, string, error) {
 	op := protect.From(ctx)
 	if c.protected != (op != nil) || c.protected && stream {
 		return nil, "", reckon.ErrProtection
@@ -117,14 +128,32 @@ func (c *Client) Post(ctx context.Context, body any, stream bool) (io.ReadCloser
 		req.Header.Set("anthropic-version", "2023-06-01")
 	} else {
 		req.Header.Set("Authorization", "Bearer "+c.key)
+		if c.organization != "" {
+			req.Header.Set("OpenAI-Organization", c.organization)
+		}
+		if c.project != "" {
+			req.Header.Set("OpenAI-Project", c.project)
+		}
+	}
+	var written atomic.Bool
+	if delivery != nil {
+		delivery.Started = true
+		defer func() { delivery.Written = written.Load() }()
 	}
 	if op != nil {
 		// This is local transmission evidence; only a received header is
 		// acknowledgement, and neither observation establishes execution.
 		req = req.WithContext(httptrace.WithClientTrace(transportContext{ctx}, &httptrace.ClientTrace{
-			WroteRequest: func(info httptrace.WroteRequestInfo) { op.Written.Store(info.Err == nil) },
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				op.Written.Store(info.Err == nil)
+				written.Store(info.Err == nil)
+			},
 		}))
 		op.Started = true
+	} else if delivery != nil {
+		req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
+		}))
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
@@ -135,6 +164,9 @@ func (c *Client) Post(ctx context.Context, body any, stream bool) (io.ReadCloser
 	}
 	if op != nil {
 		op.Acknowledged = true
+	}
+	if delivery != nil {
+		delivery.Acknowledged, delivery.HTTPStatus = true, res.StatusCode
 	}
 	id := res.Header.Get("Request-Id")
 	if !c.anthropic {

@@ -48,7 +48,7 @@ Applications can also use model execution and tool execution independently and c
 
 Provide direct model requests without requiring an agent, session, workflow, or persistent storage. Support complete responses and streaming, with explicit cancellation and documented handling of partial responses, errors, and usage.
 
-Initially support OpenAI and Anthropic through independently usable provider adapters. Official provider SDKs may be used. Preserve access to relevant provider-specific capabilities without requiring a comprehensive common model catalog or lowest-common-denominator interface.
+OpenAI, Anthropic, and Amazon Bedrock have independently usable provider adapters. See [direct OpenAI and Bedrock execution](docs/provider-execution.md) for explicit API billing routes and the offline comparison. Official provider SDKs may be used. Preserve access to relevant provider-specific capabilities without requiring a comprehensive common model catalog or lowest-common-denominator interface.
 
 Select the provider, model, reasoning settings, and authorized authentication route explicitly. Do not silently substitute models, change billing routes, or fall back to another provider. Do not depend on a third-party agent harness.
 

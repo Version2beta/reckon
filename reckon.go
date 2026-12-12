@@ -66,11 +66,22 @@ type Response struct {
 	Usage        *Usage
 	Model        string // Provider-reported model.
 	RequestID    string // Provider request ID, if available.
+	ReportedTier string // Provider-reported serving tier, if available.
+	Delivery     *Delivery
+}
+
+// Delivery records local transport entry/write and received response headers.
+// Neither a completed write nor an acknowledgement proves remote execution or usage.
+type Delivery struct {
+	Started, Written, Acknowledged bool
+	HTTPStatus                     int // Zero when no headers were observed.
 }
 
 // Usage holds provider-reported token counts. Nil fields were not reported.
 // Anthropic input excludes cache reads and writes; OpenAI input includes both.
-// Output includes Reasoning on both providers; do not add Reasoning again.
+// Bedrock reports input, output, and any cache counts separately; verify the
+// chosen model's published pricing semantics before estimating. Do not add
+// reported reasoning to output a second time.
 type Usage struct {
 	Input, Output, CacheRead, CacheWrite, Reasoning *int64
 	Final                                           bool // The counts came from a terminal response, not a partial stream.
@@ -109,6 +120,9 @@ type Attempt struct {
 	Reserved                    int64  // nanoUSD
 	Estimated                   *int64 // nanoUSD; not an invoice
 	Protected                   *ProtectedAttempt
+	RequestedRoute              *ProviderRoute
+	ReportedTier                string
+	Delivery                    *Delivery
 	Err                         error
 }
 
@@ -125,12 +139,13 @@ type Result[T any] struct {
 }
 
 var (
-	ErrNotSent    = errors.New("provider request not sent")
-	ErrBudget     = errors.New("spending admission refused")
-	ErrLimit      = errors.New("investigation limit reached")
-	ErrResponse   = errors.New("invalid typed response")
-	ErrIncomplete = errors.New("provider response incomplete")
-	ErrRefused    = errors.New("provider refused request")
+	ErrNotSent       = errors.New("provider request not sent")
+	ErrBudget        = errors.New("spending admission refused")
+	ErrLimit         = errors.New("investigation limit reached")
+	ErrResponse      = errors.New("invalid typed response")
+	ErrIncomplete    = errors.New("provider response incomplete")
+	ErrRefused       = errors.New("provider refused request")
+	ErrRouteMismatch = errors.New("provider reported a different serving tier")
 )
 
 // Budget is a shared, cumulative reservation ceiling in nanoUSD. Its trusted
@@ -232,6 +247,7 @@ func attempt(ctx context.Context, m Model, r Request, o Options, ev *Evidence) (
 	defer func() {
 		a.Duration = time.Since(a.Start)
 		a.State, a.Usage, a.Model, a.RequestID = resp.State, resp.Usage, resp.Model, resp.RequestID
+		a.ReportedTier, a.Delivery = resp.ReportedTier, resp.Delivery
 		a.ProposedTools = len(resp.Calls)
 		a.Err = err
 		if o.Capture && a.Dispatch == Dispatched {
@@ -255,6 +271,12 @@ func attempt(ctx context.Context, m Model, r Request, o Options, ev *Evidence) (
 	}
 	if m == nil {
 		return resp, errors.New("missing model")
+	}
+	// Ordinary adapters may report their configured route without I/O.
+	// This metadata does not qualify an arbitrary Model for protection.
+	if m, ok := m.(interface{ ProviderRoute() ProviderRoute }); ok {
+		route := m.ProviderRoute()
+		a.RequestedRoute = &route
 	}
 	if err = r.Validate(); err != nil {
 		return
