@@ -14,7 +14,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	sdk "github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
-	"github.com/aws/smithy-go"
 )
 
 // ErrStreamThrottled reports a modeled stream exception, not an HTTP 429.
@@ -120,9 +119,8 @@ func (c *Client) readStream(ctx context.Context, history []json.RawMessage, stre
 					if errors.Is(e, reckon.ErrWireLimit) {
 						return out, reckon.ErrWireLimit
 					}
-					var api smithy.APIError
-					if errors.As(e, &api) && strings.EqualFold(api.ErrorCode(), "ThrottlingException") {
-						return out, ErrStreamThrottled
+					if class := providerClass(e); class != "" {
+						return out, &ProviderError{Class: class}
 					}
 					return out, wire.ErrProtocol
 				}

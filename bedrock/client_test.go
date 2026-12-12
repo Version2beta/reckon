@@ -368,6 +368,18 @@ func TestProtectedBedrockAdmitsSignedBodyBeforeTransport(t *testing.T) {
 	if e != nil || v.Value.Count != 2 || attempted != 1 || !v.Evidence.Attempts[0].Protected.Acknowledged || v.Evidence.Attempts[0].Context != nil {
 		t.Fatalf("wrong protected execution: %v %+v", e, v.Evidence)
 	}
+	m.sdk.Options().HTTPClient.(*transport).next.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+		attempted++
+		res := response(400, "application/json", []byte(`{"message":"synthetic private content"}`))
+		res.Header.Set("X-Amzn-Errortype", "ValidationException")
+		return res, nil
+	})
+	v, e = reckon.Generate[answer](context.Background(), p, request(), reckon.Options{Capture: true})
+	var rejection *ProviderError
+	if !errors.As(e, &rejection) || rejection.Class != "ValidationException" || strings.Contains(e.Error(), "private content") || attempted != 2 ||
+		v.Value != (answer{}) || v.Evidence.Attempts[0].RequestID != "fixture-request" || v.Evidence.Attempts[0].Text != nil {
+		t.Fatalf("wrong protected rejection: %v %+v", e, v.Evidence)
+	}
 	leaseExpires := time.Unix(1, 0)
 	o.Authorize = func(context.Context, reckon.Disclosure) (reckon.DisclosureDecision, error) {
 		if !time.Now().Before(leaseExpires) {
@@ -380,7 +392,7 @@ func TestProtectedBedrockAdmitsSignedBodyBeforeTransport(t *testing.T) {
 		t.Fatal(e)
 	}
 	v, e = reckon.Generate[answer](context.Background(), p, request(), reckon.Options{})
-	if !errors.Is(e, reckon.ErrDisclosure) || attempted != 1 || v.Evidence.Attempts[0].Dispatch != reckon.NotDispatched {
+	if !errors.Is(e, reckon.ErrDisclosure) || attempted != 2 || v.Evidence.Attempts[0].Dispatch != reckon.NotDispatched {
 		t.Fatalf("denied operation was not local: %v %+v", e, v.Evidence)
 	}
 	c.Model = "us.amazon.fixture-v1:0"

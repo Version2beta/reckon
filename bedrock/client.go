@@ -38,7 +38,7 @@ type Config struct {
 	Credentials                 aws.Credentials
 	ServiceTier, Project        string // Empty tier requests default; Project is the optional Bedrock project identifier.
 	StructuredOutput            bool   // Require Bedrock native JSON schema when a request has a schema.
-	ReasoningEffort             string // Bedrock outputConfig.effort, only for models known to support it.
+	ReasoningEffort             string // Bedrock outputConfig.effort when supported; empty uses the model default.
 	ClaudeAdaptiveThinking      bool   // Adds the Claude-specific additional request field.
 	Timeout                     time.Duration
 	RequestBytes, ResponseBytes int64             // Defaults: 1 MiB and 8 MiB, respectively.
@@ -54,6 +54,7 @@ type Client struct {
 
 var regionPattern = regexp.MustCompile(`^[a-z]{2}(?:-[a-z]+)+-[0-9]+$`)
 var labelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_:.\-/]*$`)
+var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 
 func label(s string) bool { return len(s) <= 2048 && labelPattern.MatchString(s) }
 
@@ -132,6 +133,16 @@ func newClient(c Config, fixture *reckon.ProviderFixture, protected bool) (*Clie
 	switch c.ReasoningEffort {
 	case "", "low", "medium", "high", "xhigh", "max":
 	default:
+		return nil, ErrConfiguration
+	}
+	modelID := c.Model
+	if id, ok := strings.CutPrefix(c.Model, "arn:aws:bedrock:"+c.Region+"::foundation-model/"); ok {
+		modelID = id
+	}
+	// The regional GPT-OSS 20B Converse route supports native JSON schema
+	// but rejects outputConfig.effort. Do not silently drop requested effort
+	// or assume a setting for a different API works on this route.
+	if modelID == "openai.gpt-oss-20b-1:0" && c.ReasoningEffort != "" {
 		return nil, ErrConfiguration
 	}
 	if c.ClaudeAdaptiveThinking && !strings.Contains(c.Model, "anthropic.claude-") {
@@ -275,7 +286,9 @@ func (t *transport) Do(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	trace.delivery.Acknowledged, trace.delivery.HTTPStatus = true, resp.StatusCode
-	trace.requestID = resp.Header.Get("x-amzn-requestid")
+	if ids := resp.Header.Values("X-Amzn-Requestid"); len(ids) == 1 && requestIDPattern.MatchString(ids[0]) {
+		trace.requestID = ids[0]
+	}
 	if op != nil {
 		op.Acknowledged = true
 	}

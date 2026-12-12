@@ -128,7 +128,10 @@ func TestStreamThrottlingKeepsHTTPAndStreamOutcomesDistinct(t *testing.T) {
 	}
 	v, e := reckon.Generate[answer](context.Background(), m, request(), reckon.Options{Stream: func(string) error { return nil }})
 	a := v.Evidence.Attempts[0]
-	if !errors.Is(e, ErrStreamThrottled) || sends != 1 || a.Delivery.HTTPStatus != 200 || a.Usage == nil || a.Usage.Final || strings.Contains(e.Error(), "confidential") {
+	var rejection *ProviderError
+	var httpErr *reckon.HTTPError
+	if !errors.Is(e, ErrStreamThrottled) || !errors.As(e, &rejection) || rejection.Class != "ThrottlingException" || rejection.Status != 0 || errors.As(e, &httpErr) ||
+		sends != 1 || a.RequestID != "fixture-request" || a.Delivery.HTTPStatus != 200 || a.Usage == nil || a.Usage.Final || strings.Contains(e.Error(), "confidential") {
 		t.Fatalf("stream error lost its meaning: %v %+v", e, a)
 	}
 }

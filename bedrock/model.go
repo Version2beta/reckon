@@ -105,8 +105,11 @@ func attemptError(ctx context.Context, t *invocation, err error) error {
 			return safe
 		}
 	}
-	if t.delivery.HTTPStatus != 0 && t.delivery.HTTPStatus != 200 {
-		return &reckon.HTTPError{Status: t.delivery.HTTPStatus}
+	if status := t.delivery.HTTPStatus; status != 0 && status != 200 {
+		if class := providerClass(err); class != "" {
+			return &ProviderError{Class: class, Status: status}
+		}
+		return &reckon.HTTPError{Status: status}
 	}
 	// AWS error strings can contain service messages and user input. Preserve
 	// the dispatch uncertainty and status without retaining arbitrary text.
