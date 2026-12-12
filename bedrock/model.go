@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/document"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 	smithydoc "github.com/aws/smithy-go/document"
+	"github.com/aws/smithy-go/transport/http/protocol/restjson1"
 )
 
 // Retain only the text, client tool proposals and tool results this adapter
@@ -65,7 +66,11 @@ func (c *Client) Invoke(ctx context.Context, r reckon.Request, emit reckon.Emit)
 		sr := &sdk.ConverseStreamInput{ModelId: input.ModelId, Messages: input.Messages, System: input.System,
 			InferenceConfig: input.InferenceConfig, ToolConfig: input.ToolConfig, OutputConfig: input.OutputConfig,
 			AdditionalModelRequestFields: input.AdditionalModelRequestFields, ServiceTier: input.ServiceTier, ProjectIdentifier: input.ProjectIdentifier}
-		resp, e := c.sdk.ConverseStream(ctx, sr)
+		resp, e := c.sdk.ConverseStream(ctx, sr, func(o *sdk.Options) {
+			// The SDK's REST JSON event codec owns decode state. Use one
+			// per stream while retaining the SDK's request and event shapes.
+			o.Protocol = eventJSONProtocol{restjson1.New(nil)}
+		})
 		if e != nil {
 			return out, attemptError(ctx, trace, e)
 		}
