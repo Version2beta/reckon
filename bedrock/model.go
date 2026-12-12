@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"strings"
 
@@ -39,8 +38,15 @@ func (c *Client) Invoke(ctx context.Context, r reckon.Request, emit reckon.Emit)
 		trace.delivery.Written = trace.written.Load()
 		out.Delivery = &trace.delivery
 		out.RequestID = trace.requestID
+		// The route check uses the reported value internally, but an
+		// arbitrary provider label must not enter public evidence.
+		if !knownTier(out.ReportedTier) {
+			out.ReportedTier = ""
+		}
 		if !trace.sent && err != nil {
 			err = errors.Join(reckon.ErrNotSent, err)
+		} else if err == wire.ErrProtocol {
+			err = diagnostic(InvalidResponse, "", wire.ErrProtocol)
 		}
 	}()
 	ctx, stop := context.WithTimeout(ctx, c.cfg.Timeout)
@@ -52,7 +58,10 @@ func (c *Client) Invoke(ctx context.Context, r reckon.Request, emit reckon.Emit)
 		return out, ErrCredentialsExpired
 	}
 	if r.Validate() != nil || r.MaxOutputTokens > math.MaxInt32 {
-		return out, ErrConfiguration
+		return out, diagnostic(InvalidRequest, "", ErrConfiguration)
+	}
+	if directGPTOSS20B(c.cfg.Region, c.cfg.Model) && r.MaxOutputTokens > 16_384 {
+		return out, diagnostic(IncompatibleModel, "", ErrConfiguration)
 	}
 	if int64(len(r.Context))+int64(len(r.Instructions))+int64(len(r.Schema)) > c.cfg.RequestBytes {
 		return out, reckon.ErrWireLimit
@@ -96,26 +105,9 @@ func (c *Client) Invoke(ctx context.Context, r reckon.Request, emit reckon.Emit)
 	return c.finish(ctx, out, history, content, resp.StopReason)
 }
 
-func attemptError(ctx context.Context, t *invocation, err error) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	for _, safe := range []error{ErrCredentialsExpired, reckon.ErrProtection, reckon.ErrWireLimit, reckon.ErrDisclosure, reckon.ErrBudget, wire.ErrProtocol} {
-		if errors.Is(err, safe) {
-			return safe
-		}
-	}
-	if t.delivery.HTTPStatus != 0 && t.delivery.HTTPStatus != 200 {
-		return &reckon.HTTPError{Status: t.delivery.HTTPStatus}
-	}
-	// AWS error strings can contain service messages and user input. Preserve
-	// the dispatch uncertainty and status without retaining arbitrary text.
-	return wire.ErrProtocol
-}
-
 func (c *Client) request(r reckon.Request) ([]json.RawMessage, *sdk.ConverseInput, error) {
 	if len(r.Schema) > 0 && !c.cfg.StructuredOutput {
-		return nil, nil, ErrConfiguration
+		return nil, nil, diagnostic(UnsupportedParameter, "", ErrConfiguration)
 	}
 	history, err := wire.History(r, c.instance)
 	if err != nil {
@@ -131,7 +123,7 @@ func (c *Client) request(r reckon.Request) ([]json.RawMessage, *sdk.ConverseInpu
 		user.Blocks = append(user.Blocks, block{Text: &text})
 	}
 	if len(user.Blocks) == 0 {
-		return nil, nil, ErrConfiguration
+		return nil, nil, diagnostic(InvalidRequest, "", ErrConfiguration)
 	}
 	history = append(history, wire.Raw(user))
 	input := &sdk.ConverseInput{ModelId: aws.String(c.cfg.Model), InferenceConfig: &types.InferenceConfiguration{MaxTokens: aws.Int32(int32(r.MaxOutputTokens))},
@@ -296,6 +288,10 @@ func (c *Client) finish(ctx context.Context, out reckon.Response, history []json
 		out.Text = ""
 	case types.StopReasonMaxTokens, types.StopReasonModelContextWindowExceeded:
 		out.State = reckon.Incomplete
+		return out, diagnostic(Truncated, string(reason), reckon.ErrIncomplete)
+	case types.StopReasonMalformedModelOutput, types.StopReasonMalformedToolUse:
+		out.State = reckon.Incomplete
+		return out, diagnostic(InvalidResponse, string(reason), wire.ErrProtocol)
 	case types.StopReasonEndTurn, types.StopReasonStopSequence:
 		if len(calls) != 0 || out.Text == "" {
 			return out, wire.ErrProtocol
@@ -309,7 +305,7 @@ func (c *Client) finish(ctx context.Context, out reckon.Response, history []json
 		}
 		out.State, out.Calls = reckon.NeedsTools, calls
 	default:
-		return out, fmt.Errorf("%w: unsupported Bedrock stop reason", wire.ErrProtocol)
+		return out, diagnostic(InvalidResponse, "", wire.ErrProtocol)
 	}
 	if protect.From(ctx) == nil && !hidden && (out.State == reckon.NeedsTools || out.State == reckon.Complete) {
 		out.Continuation = wire.Continue(c.instance, history, []json.RawMessage{wire.Raw(message{types.ConversationRoleAssistant, parts})}, calls)

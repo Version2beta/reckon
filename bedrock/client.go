@@ -102,6 +102,21 @@ func regionalFoundation(region, model string) bool {
 	return ok && strings.Contains(tail, ".") && !strings.Contains(tail, "/") && label(tail)
 }
 
+// Only the exact directly selected resource has the documented model limits.
+func directGPTOSS20B(region, model string) bool {
+	const id = "openai.gpt-oss-20b-1:0"
+	return model == id || model == "arn:aws:bedrock:"+region+"::foundation-model/"+id
+}
+
+func knownTier(tier string) bool {
+	switch tier {
+	case "default", "priority", "flex", "reserved":
+		return true
+	default:
+		return false
+	}
+}
+
 func newClient(c Config, fixture *reckon.ProviderFixture, protected bool) (*Client, error) {
 	if !regionPattern.MatchString(c.Region) || strings.HasPrefix(c.Region, "cn-") || strings.HasPrefix(c.Region, "us-gov-") || strings.HasPrefix(c.Region, "us-iso") ||
 		!explicitModel(c.Region, c.Model) || !label(c.Account) || c.Project != "" && !label(c.Project) ||
@@ -124,18 +139,20 @@ func newClient(c Config, fixture *reckon.ProviderFixture, protected bool) (*Clie
 	if c.ServiceTier == "" {
 		c.ServiceTier = "default"
 	}
-	switch c.ServiceTier {
-	case "default", "priority", "flex", "reserved":
-	default:
-		return nil, ErrConfiguration
+	if !knownTier(c.ServiceTier) {
+		return nil, diagnostic(UnsupportedParameter, "", ErrConfiguration)
 	}
 	switch c.ReasoningEffort {
-	case "", "low", "medium", "high", "xhigh", "max":
+	case "", "low", "medium", "high":
+	case "xhigh", "max":
+		if directGPTOSS20B(c.Region, c.Model) {
+			return nil, diagnostic(IncompatibleModel, "", ErrConfiguration)
+		}
 	default:
-		return nil, ErrConfiguration
+		return nil, diagnostic(UnsupportedParameter, "", ErrConfiguration)
 	}
 	if c.ClaudeAdaptiveThinking && !strings.Contains(c.Model, "anthropic.claude-") {
-		return nil, ErrConfiguration
+		return nil, diagnostic(IncompatibleModel, "", ErrConfiguration)
 	}
 	origin := "https://bedrock-runtime." + c.Region + ".amazonaws.com"
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
@@ -275,7 +292,7 @@ func (t *transport) Do(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	trace.delivery.Acknowledged, trace.delivery.HTTPStatus = true, resp.StatusCode
-	trace.requestID = resp.Header.Get("x-amzn-requestid")
+	trace.requestID = requestID(resp.Header, body)
 	if op != nil {
 		op.Acknowledged = true
 	}
@@ -300,7 +317,10 @@ func (t *transport) Do(req *http.Request) (*http.Response, error) {
 		if int64(len(payload)) > limit {
 			return nil, reckon.ErrWireLimit
 		}
-		if err != nil || (resp.ContentLength >= 0 && int64(len(payload)) != resp.ContentLength) {
+		if errors.Is(err, io.ErrUnexpectedEOF) || err == nil && resp.ContentLength >= 0 && int64(len(payload)) < resp.ContentLength {
+			return nil, diagnostic(Truncated, "", wire.ErrProtocol)
+		}
+		if err != nil || resp.ContentLength >= 0 && int64(len(payload)) != resp.ContentLength {
 			return nil, wire.ErrProtocol
 		}
 		if _, err := jsonvalue.Parse(payload); err != nil {

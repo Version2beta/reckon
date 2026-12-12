@@ -72,7 +72,7 @@ func (r *receiver) RoundTrip(req *http.Request) (*http.Response, error) {
 	h := make(http.Header)
 	h.Set("Content-Type", "application/json")
 	h.Set("X-Request-Id", "fixture-openai")
-	h.Set("X-Amzn-Requestid", "fixture-bedrock")
+	h.Set("X-Amzn-Requestid", "12345678-abcd-4321-abcd-1234567890ab")
 	return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(strings.NewReader(r.body)), ContentLength: int64(len(r.body))}, nil
 }
 

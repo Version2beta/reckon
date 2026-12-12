@@ -35,9 +35,9 @@ The comparison sends the same synthetic counting task through both adapters to i
 
 Inspect `Attempt.RequestedRoute`, the separately reported `Model` and `ReportedTier`, `Delivery`, `RequestID`, `Usage`, `Reserved`, and `Estimated`. Local write or response headers do not establish completed remote execution. Bedrock Converse does not generally attest to an invoked backend model in its normal response; `Model` is left unset rather than filled with the configured model. A missing usage field is not a zero charge. The explicit `reckon.Budget` bound is an admission ceiling supplied by the application, not an invoice; reservations are not released on 429, interruption, or ambiguous delivery. Any later retry is a newly authorized, separately reserved call. Do not automatically retry a request that might already have taken effect.
 
-## Live qualification — not authorized or run
+## Live qualification — not authorized by this guide
 
-No exact live OpenAI project, AWS account or principal, approved live model, rates, or promotional-credit eligibility was established in this assignment. Do not discover them by reading credential stores or making account-control calls. Complete the route record with the operator before any live request:
+The earlier Bedrock GPT-OSS 20B attempts did not qualify a live route. See [Bedrock diagnostics, model contracts and next qualification gate](bedrock-qualification.md) for the receipts' limits and proposed single-attempt procedure. No live OpenAI route is qualified here either. Do not discover routes by reading credential stores or making account-control calls. Complete the route record with the operator before any live request:
 
 | Route | Candidate to verify against public docs | Required owner-provided values |
 | --- | --- | --- |

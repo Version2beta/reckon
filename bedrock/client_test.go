@@ -39,7 +39,7 @@ func request() reckon.Request {
 func response(status int, media string, body []byte) *http.Response {
 	h := make(http.Header)
 	h.Set("Content-Type", media)
-	h.Set("X-Amzn-Requestid", "fixture-request")
+	h.Set("X-Amzn-Requestid", receiptID)
 	return &http.Response{StatusCode: status, Header: h, Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body))}
 }
 
@@ -82,7 +82,7 @@ func TestConverseUsesExplicitRouteAndNativeSchema(t *testing.T) {
 		t.Fatalf("result=%+v attempts=%d err=%v", result.Value, sends, err)
 	}
 	a := result.Evidence.Attempts[0]
-	if a.RequestedRoute.Region != c.Region || a.RequestedRoute.Model != c.Model || a.RequestedRoute.Authentication != "sigv4" || a.ReportedTier != "default" || a.Model != "" || a.RequestID != "fixture-request" ||
+	if a.RequestedRoute.Region != c.Region || a.RequestedRoute.Model != c.Model || a.RequestedRoute.Authentication != "sigv4" || a.ReportedTier != "default" || a.Model != "" || a.RequestID != receiptID ||
 		!a.Delivery.Acknowledged || a.Reserved != 30 || a.Estimated == nil || *a.Estimated != 25 || a.Usage == nil || !a.Usage.Final {
 		t.Fatalf("unexpected metadata: %+v", a)
 	}

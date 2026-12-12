@@ -14,7 +14,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	sdk "github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
-	"github.com/aws/smithy-go"
 )
 
 // ErrStreamThrottled reports a modeled stream exception, not an HTTP 429.
@@ -61,7 +60,7 @@ func (r *streamBody) Read(p []byte) (int, error) {
 		}
 	}
 	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) && (r.prefix != 0 || r.left != 0) {
-		err = wire.ErrProtocol
+		err = diagnostic(Truncated, "", wire.ErrProtocol)
 	}
 	r.err = err
 	if n > 0 {
@@ -117,14 +116,7 @@ func (c *Client) readStream(ctx context.Context, history []json.RawMessage, stre
 			}
 			if !ok {
 				if e := stream.Err(); e != nil {
-					if errors.Is(e, reckon.ErrWireLimit) {
-						return out, reckon.ErrWireLimit
-					}
-					var api smithy.APIError
-					if errors.As(e, &api) && strings.EqualFold(api.ErrorCode(), "ThrottlingException") {
-						return out, ErrStreamThrottled
-					}
-					return out, wire.ErrProtocol
+					return out, streamError(e)
 				}
 				// The SDK reader is done. Require EOF from the HTTP body,
 				// not an EOF from within a frame's decoder.
@@ -132,12 +124,12 @@ func (c *Client) readStream(ctx context.Context, history []json.RawMessage, stre
 					return out, wire.ErrProtocol
 				}
 				if !terminalMetadata {
-					return out, reckon.ErrIncomplete
+					return out, diagnostic(Truncated, "", reckon.ErrIncomplete)
 				}
 				order := make([]int32, 0, len(blocks))
 				for idx, b := range blocks {
 					if !b.closed {
-						return out, reckon.ErrIncomplete
+						return out, diagnostic(Truncated, "", reckon.ErrIncomplete)
 					}
 					order = append(order, idx)
 				}
