@@ -13,6 +13,67 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
 )
 
+func TestEventHeaderSectionEndsOnlyAtAHeaderBoundary(t *testing.T) {
+	values := []eventstream.Value{
+		eventstream.BoolValue(true), eventstream.BoolValue(false),
+		eventstream.Int8Value(1), eventstream.Int16Value(2), eventstream.Int32Value(3), eventstream.Int64Value(4),
+		eventstream.BytesValue{1, 2}, eventstream.StringValue("synthetic"), eventstream.UUIDValue{1},
+	}
+	if !completeEventHeaders(nil) {
+		t.Fatal("empty section is valid")
+	}
+	for _, value := range values {
+		var buf bytes.Buffer
+		h := eventstream.Headers{{Name: "test", Value: value}}
+		if err := eventstream.EncodeHeaders(&buf, h); err != nil {
+			t.Fatal(err)
+		}
+		encoded := buf.Bytes()
+		if !completeEventHeaders(encoded) {
+			t.Fatalf("rejected complete %T header", value)
+		}
+		for i := 1; i < len(encoded); i++ {
+			if completeEventHeaders(encoded[:i]) {
+				t.Fatalf("accepted incomplete %T header at byte %d", value, i)
+			}
+		}
+		if completeEventHeaders(bytes.Repeat(encoded, 2)) {
+			t.Fatalf("accepted repeated %T header name", value)
+		}
+	}
+}
+
+func TestConverseStreamCancellationStopsFurtherText(t *testing.T) {
+	var b bytes.Buffer
+	frame(t, &b, "messageStart", `{"role":"assistant"}`)
+	frame(t, &b, "contentBlockDelta", `{"contentBlockIndex":0,"delta":{"text":"{\"count\":"}}`)
+	frame(t, &b, "contentBlockDelta", `{"contentBlockIndex":0,"delta":{"text":"2}"}}`)
+	frame(t, &b, "contentBlockStop", `{"contentBlockIndex":0}`)
+	frame(t, &b, "messageStop", `{"stopReason":"end_turn"}`)
+	frame(t, &b, "metadata", streamMetadata)
+	m, err := New(config(roundTrip(func(*http.Request) (*http.Response, error) {
+		return response(200, "application/vnd.amazon.eventstream", b.Bytes()), nil
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	callbacks := 0
+	res, err := reckon.Generate[answer](ctx, m, request(), reckon.Options{Stream: func(string) error {
+		callbacks++
+		cancel()
+		return nil
+	}})
+	if !errors.Is(err, context.Canceled) || callbacks != 1 || res.Value != (answer{}) || len(res.Evidence.Attempts) != 1 {
+		t.Fatalf("value=%+v callbacks=%d attempts=%d err=%v", res.Value, callbacks, len(res.Evidence.Attempts), err)
+	}
+	a := res.Evidence.Attempts[0]
+	if a.State != reckon.Incomplete || a.Usage != nil || a.Delivery == nil || !a.Delivery.Acknowledged {
+		t.Fatalf("wrong cancellation evidence: %+v", a)
+	}
+}
+
 func TestConverseStreamRequiresOneCompleteJSONDocumentPerEvent(t *testing.T) {
 	type event struct{ name, payload string }
 	start := event{"messageStart", `{"role":"assistant"}`}

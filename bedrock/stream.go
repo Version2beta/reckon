@@ -111,10 +111,11 @@ func (c *Client) readStream(ctx context.Context, history []json.RawMessage, stre
 		case <-ctx.Done():
 			return out, ctx.Err()
 		case event, ok := <-stream.Events():
+			// A queued event and cancellation can both be ready.
+			if e := ctx.Err(); e != nil {
+				return out, e
+			}
 			if !ok {
-				if e := ctx.Err(); e != nil {
-					return out, e
-				}
 				if e := stream.Err(); e != nil {
 					if errors.Is(e, reckon.ErrWireLimit) {
 						return out, reckon.ErrWireLimit
@@ -183,6 +184,9 @@ func (c *Client) readStream(ctx context.Context, history []json.RawMessage, stre
 					}
 					b.text.WriteString(diff.Value)
 					partial.WriteString(diff.Value)
+					if e := ctx.Err(); e != nil {
+						return out, e
+					}
 					if e := emit(diff.Value); e != nil {
 						return out, e
 					}
