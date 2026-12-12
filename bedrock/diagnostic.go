@@ -175,7 +175,8 @@ func requestID(header http.Header, sentBody []byte) string {
 			}
 		}
 	}
-	if bytes.Contains(sentBody, []byte(id)) {
+	// UUID hex digits are case-insensitive, even in an opaque request ID.
+	if bytes.Contains(bytes.ToLower(sentBody), bytes.ToLower([]byte(id))) {
 		return ""
 	}
 	return id

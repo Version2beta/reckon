@@ -200,7 +200,13 @@ func (p *ProtectedModel) attempt(ctx context.Context, r Request, o Options, ev *
 	resp.ReportedTier = providerLabel(resp.ReportedTier)
 	switch {
 	case ctx.Err() != nil:
-		err = ctx.Err()
+		if err == nil {
+			err = ctx.Err()
+		} else if !errors.Is(err, ctx.Err()) {
+			// Built-in adapters can report safe delivery uncertainty along
+			// with cancellation. Keep both without exposing provider text.
+			err = errors.Join(ctx.Err(), err)
+		}
 	case err != nil:
 	case calls != 0 || resp.State == NeedsTools:
 		err = ErrResponse

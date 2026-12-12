@@ -33,23 +33,35 @@ func requireDiagnostic(t *testing.T, err error, kind FailureKind, code string) {
 
 func TestProtectedBedrockRejectionsReturnOnlySafeDiagnostics(t *testing.T) {
 	const secret = "synthetic-private-text"
+	const reflected = "abcdef01-2222-3333-4444-555555555555"
+	const throttle = `{"__type":"ThrottlingException","message":"` + secret + `"}`
 	for _, tc := range []struct {
 		name                       string
 		status                     int
 		wireCode, code, id, wantID string
 		kind                       FailureKind
+		bodyOverride               string
 	}{
-		{"generic validation", 400, "ValidationException", "ValidationException", receiptID, receiptID, ValidationRejected},
-		{"serialization", 400, "SerializationException", "SerializationException", receiptID, receiptID, InvalidRequest},
-		{"denied", 403, "AccessDeniedException", "AccessDeniedException", receiptID, receiptID, AuthorizationFailed},
-		{"throttled", 429, "ThrottlingException", "ThrottlingException", receiptID, receiptID, Throttled},
-		{"model not ready", 429, "ModelNotReadyException", "ModelNotReadyException", receiptID, receiptID, ModelUnavailable},
-		{"model failure", 424, "ModelErrorException", "ModelErrorException", receiptID, receiptID, ProviderFailure},
-		{"unknown code", 400, secret, "", secret, "", ValidationRejected},
-		{"no code", 429, "", "", receiptID, receiptID, HTTPRejected},
-		{"reflected UUID", 400, "ValidationException", "ValidationException", "11111111-2222-3333-4444-555555555555", "", ValidationRejected},
+		{"generic validation", 400, "ValidationException", "ValidationException", receiptID, receiptID, ValidationRejected, ""},
+		{"serialization", 400, "SerializationException", "SerializationException", receiptID, receiptID, InvalidRequest, ""},
+		{"denied", 403, "AccessDeniedException", "AccessDeniedException", receiptID, receiptID, AuthorizationFailed, ""},
+		{"throttled", 429, "ThrottlingException", "ThrottlingException", receiptID, receiptID, Throttled, ""},
+		{"model not ready", 429, "ModelNotReadyException", "ModelNotReadyException", receiptID, receiptID, ModelUnavailable, ""},
+		{"model failure", 424, "ModelErrorException", "ModelErrorException", receiptID, receiptID, ProviderFailure, ""},
+		{"unknown code", 400, secret, "", secret, "", ValidationRejected, ""},
+		{"no code", 429, "", "", receiptID, receiptID, HTTPRejected, ""},
+		{"reflected UUID", 400, "ValidationException", "ValidationException", reflected, "", ValidationRejected, ""},
+		{"reflected UUID with different case", 400, "ValidationException", "ValidationException", strings.ToUpper(reflected), "", ValidationRejected, ""},
+		{"valid body code", 429, "", "ThrottlingException", receiptID, receiptID, Throttled, throttle + " \n"},
+		{"body code with extra value", 429, "", "", receiptID, receiptID, HTTPRejected, throttle + " {}"},
+		{"body code with malformed suffix", 400, "", "", receiptID, receiptID, ValidationRejected, throttle + " invalid"},
+		{"body code with incomplete suffix", 429, "", "", receiptID, receiptID, HTTPRejected, throttle + " {"},
+		{"valid header with malformed body", 403, "AccessDeniedException", "AccessDeniedException", receiptID, receiptID, AuthorizationFailed, throttle + " {"},
+		{"caller cancellation after admission and before headers", 0, "", "", "", "", ExecutionUncertain, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 			sends := 0
 			var admitted string
 			c := config(nil)
@@ -64,8 +76,15 @@ func TestProtectedBedrockRejectionsReturnOnlySafeDiagnostics(t *testing.T) {
 				if err != nil || string(body) != admitted || !strings.Contains(admitted, secret) {
 					t.Error("approval did not bind the sent body")
 				}
+				if tc.status == 0 {
+					cancel()
+					return nil, errors.New(secret)
+				}
 				reply, _ := json.Marshal(map[string]any{"message": secret + " unsupported parameter maxTokens", "resourceName": secret,
 					"originalStatusCode": 418, "echo": string(body)})
+				if tc.bodyOverride != "" {
+					reply = []byte(tc.bodyOverride)
+				}
 				out := response(tc.status, "application/json", reply)
 				out.Header.Set("X-Amzn-Requestid", tc.id)
 				if tc.wireCode != "" {
@@ -83,23 +102,32 @@ func TestProtectedBedrockRejectionsReturnOnlySafeDiagnostics(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := request()
-			r.Context = secret + " 11111111-2222-3333-4444-555555555555"
+			r.Context = secret + " " + reflected
 			budget, _ := reckon.NewBudget(7, func(context.Context, reckon.Request) (int64, error) { return 7, nil })
-			out, ev, err := reckon.Execute(context.Background(), p, r, reckon.Options{Budget: budget, Capture: true,
+			out, ev, err := reckon.Execute(ctx, p, r, reckon.Options{Budget: budget, Capture: true,
 				Estimate: func(reckon.Usage) (int64, bool) { t.Error("estimated missing usage"); return 0, true }})
 			requireDiagnostic(t, err, tc.kind, tc.code)
-			var status *reckon.HTTPError
+			if tc.status == 0 {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("lost cancellation identity: %v", err)
+				}
+			} else {
+				var status *reckon.HTTPError
+				if !errors.As(err, &status) || status.Status != tc.status {
+					t.Fatalf("lost HTTP status: %v", err)
+				}
+			}
 			a := ev.Attempts[0]
-			if !errors.As(err, &status) || status.Status != tc.status || a.RequestID != tc.wantID || out.RequestID != tc.wantID || a.Usage != nil || a.Estimated != nil ||
-				out.Text != "" || !a.Delivery.Acknowledged || a.Delivery.HTTPStatus != tc.status || sends != 1 || a.Reserved != 7 || budget.Reserved() != 7 ||
-				a.Context != nil || a.Instructions != nil || a.Text != nil {
+			if a.RequestID != tc.wantID || out.RequestID != tc.wantID || a.Usage != nil || a.Estimated != nil ||
+				out.Text != "" || !a.Delivery.Started || a.Delivery.Acknowledged != (tc.status != 0) || a.Delivery.HTTPStatus != tc.status ||
+				sends != 1 || a.Reserved != 7 || budget.Reserved() != 7 || a.Context != nil || a.Instructions != nil || a.Text != nil {
 				t.Fatalf("incorrect dispatch, evidence or accounting: sends=%d attempt=%+v err=%v", sends, a, err)
 			}
 			serialized, encodeErr := json.Marshal(struct {
 				Response reckon.Response
 				Evidence reckon.Evidence
 			}{out, ev})
-			if encodeErr != nil || strings.Contains(string(serialized)+fmt.Sprint(err), secret) || strings.Contains(string(serialized), "11111111-2222-3333-4444-555555555555") {
+			if encodeErr != nil || strings.Contains(string(serialized)+fmt.Sprint(err), secret) || strings.Contains(strings.ToLower(string(serialized)), reflected) {
 				t.Fatal("protected evidence retained provider-controlled content")
 			}
 		})

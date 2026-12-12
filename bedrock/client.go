@@ -309,31 +309,39 @@ func (t *transport) Do(req *http.Request) (*http.Response, error) {
 		resp.Body.Close()
 		return nil, reckon.ErrWireLimit
 	}
-	if !trace.stream && resp.StatusCode == http.StatusOK {
-		// Establish complete HTTP framing before accepting a JSON object.
-		// A JSON decoder can otherwise stop as soon as it sees the final '}'.
-		payload, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-		resp.Body.Close()
-		if int64(len(payload)) > limit {
-			return nil, reckon.ErrWireLimit
-		}
-		if errors.Is(err, io.ErrUnexpectedEOF) || err == nil && resp.ContentLength >= 0 && int64(len(payload)) < resp.ContentLength {
-			return nil, diagnostic(Truncated, "", wire.ErrProtocol)
-		}
-		if err != nil || resp.ContentLength >= 0 && int64(len(payload)) != resp.ContentLength {
-			return nil, wire.ErrProtocol
-		}
+	if trace.stream && resp.StatusCode == http.StatusOK {
+		trace.body = &streamBody{ReadCloser: &limitedBody{ReadCloser: resp.Body, left: limit}}
+		resp.Body = trace.body
+		return resp, nil
+	}
+
+	// The SDK can decode a valid JSON prefix of a malformed success or
+	// error body. Establish framing and validate the entire document first.
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	resp.Body.Close()
+	if int64(len(payload)) > limit {
+		return nil, reckon.ErrWireLimit
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || err == nil && resp.ContentLength >= 0 && int64(len(payload)) < resp.ContentLength {
+		return nil, diagnostic(Truncated, "", wire.ErrProtocol)
+	}
+	if err != nil || resp.ContentLength >= 0 && int64(len(payload)) != resp.ContentLength {
+		return nil, wire.ErrProtocol
+	}
+	if resp.StatusCode == http.StatusOK {
 		if _, err := jsonvalue.Parse(payload); err != nil {
 			return nil, wire.ErrProtocol
 		}
-		resp.Body = io.NopCloser(bytes.NewReader(payload))
-	} else {
-		resp.Body = &limitedBody{ReadCloser: resp.Body, left: limit}
-		if trace.stream && resp.StatusCode == http.StatusOK {
-			trace.body = &streamBody{ReadCloser: resp.Body}
-			resp.Body = trace.body
+	} else if len(payload) != 0 {
+		value, err := jsonvalue.Parse(payload)
+		if _, object := value.(map[string]any); err != nil || !object {
+			// A malformed envelope supplies no body-derived code. Preserve
+			// HTTP status and let the SDK consider the independent header.
+			payload = nil
+			resp.ContentLength = 0
 		}
 	}
+	resp.Body = io.NopCloser(bytes.NewReader(payload))
 	return resp, nil
 }
 
